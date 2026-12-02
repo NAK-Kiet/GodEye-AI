@@ -1,0 +1,36 @@
+/.venv/
+/.firmware-tools/
+/runtime/
+/models/*.onnx
+/models/clip-photo/
+__pycache__/
+*.pyc
+.env*
+/firmware/build/
+/firmware/managed_components/
+/firmware/sdkconfig
+/firmware/sdkconfig.old
+*credentials*.csv
+*credentials*.bin
+
+# Private backups and diagnostic reports
+/camera_backup.py
+/FACTORY-AIOT-NETWORK-REPORT.md
+*.log
+*.pem
+*.key
+*.pfx
+*.p12
+*.bak
+!.env.example
+
+# Local models and third-party media
+/models/
+/web/media/ingenuity.mp4
+
+# Additional security exclusions
+/secrets/
+*.csv
+*.bin
+Thumbs.db
+.DS_Store
