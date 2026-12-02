@@ -1,0 +1,136 @@
+# SkyWatch AI
+
+SkyWatch AI is a drone workshop with an Integrated Webcam feed, live drone-only recognition, a prerecorded Ingenuity flight replay, and an independent simulated radar.
+
+## Workshop startup
+
+From the SkyWatch-AI workspace, close the previous launcher with Ctrl+C, then start both Factory-AIoT feeds with one command. Enter the RTSP password at the masked PowerShell prompt.
+
+```powershell
+.\start.ps1 -Mode Live -RadarStreamPath 'factory.io/Kaine/skywatch_simulated_radar'
+```
+
+Play **Ingenuity flight replay** on the local dashboard. Its illustrative box is hand-placed against the prerecorded timeline and carries no confidence score. The separate 720p camera feed has a **LIVE WEBCAM** HUD and a one-class YOLO drone detector. The **SIMULATED RADAR** sweep, rings, and blips operate independently of the camera, broker, and ESP32. [Local dashboard](http://127.0.0.1:8765/). [NASA/JPL-Caltech/ASU/MSSS footage](https://science.nasa.gov/resource/mastcam-z-video-of-ingenuity-taking-off-and-landing/)
+
+Drone detection is on by default. Use `-Mode Local` without the radar path to rehearse locally, or add `-NoRecognize` to show the HUD without inference. Use `-NoBrowser` to skip opening a browser or `-RunSeconds 15` for a bounded session.
+
+### Live drone recognition and tracking
+
+```powershell
+.\start.ps1 -Mode Live -RadarStreamPath 'factory.io/Kaine/skywatch_simulated_radar'
+```
+
+The one-class `drone` YOLO11n model draws a green rectangle and a rounded model confidence such as **DRONE 87%** into the same webcam frames sent to the local preview and Factory-AIoT widget 82. Detection runs on a separate worker at about 6–7 Hz, while optical flow follows the box between detections. The box clears when the drone leaves or after 0.8 seconds without a confirmed detection. The model's single class means ordinary chairs, cups, and keyboards are not labeled.
+
+### Offline drone-photo recognition
+
+Install the separate CPU photo dependencies and hash-checked CLIP assets once, then pass local photo files or a folder. Only setup needs Internet access.
+
+```powershell
+.\setup-photo.ps1
+.\.venv\Scripts\python.exe -B drone_photo.py 'C:\path\to\photos' --json runtime/drone-photo-results.json
+```
+
+The tool classifies the whole photo and ranks FPV drone, camera drone, airplane or helicopter, and other object or scene. It reports relative scores among those descriptions, including a combined score for the two drone descriptions. These scores are uncalibrated and the tool can confuse drone subtypes. [CLIP model card](https://huggingface.co/openai/clip-vit-base-patch32) · [Quantized ONNX model](https://huggingface.co/Xenova/clip-vit-base-patch32/blob/main/onnx/model_quantized.onnx)
+
+The launcher owns its child processes and releases its camera and ports when stopped with Ctrl+C. It checks the existing Python environment, DirectShow, and the live streaming binaries. Startup diagnostics go to `runtime/dashboard.log`, `runtime/recognize.log`, and `runtime/radar_stream.log`. Radar progress goes to `runtime/radar-stream.json`.
+
+The workshop runs the webcam at 1280×720 and 24 FPS, with the independent radar at 15 FPS. Camera capture, encoder writes, preview JPEG generation, drone inference and tracking, and publisher recovery run independently. Capture and encoder handoffs keep the newest pending frame. The camera HUD stays visible with recognition enabled, and a mild gamma lift brightens midtones.
+
+Add `-ValidateLive` to the workshop command to measure 600 continuous seconds of advancing frames on both publishers. The window resets when either stream leaves the publishing state or the process pair changes. The check then stops its own webcam encoder and tunnel one at a time to test recovery. The report is `runtime/live-validation.json`. For signed-in playback, compare both video receivers in Chrome's WebRTC Internals. Factory-AIoT can display a lower adaptive resolution than the published source.
+
+### Setup and optional bench mode
+
+On a fresh workspace use Python 3.12, FFmpeg with DirectShow and libx264, and cloudflared. Run `setup.ps1` under the existing PowerShell policy to prepare the virtual environment and verify the drone model.
+
+Use `-ConnectMqtt` for the separate physical bench, with the MQTT password in its masked prompt. This opens the bench view at `/?bench=1`. GPIO 27 is reserved and relay arming remains disabled. [ESP32 bench guide](firmware/README.md)
+
+Run `recognize.py --benchmark <path> --frames 60` for controlled footage or a drone fixture. The original standalone camera service remains in `camera.py`. Stop the workshop launcher before using it, since both need exclusive webcam access.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Cam[Integrated Webcam] --> Capture[FFmpeg DirectShow capture]
+    Capture --> Vision[Webcam HUD, drone YOLO and tracker]
+    Vision --> Preview[Local preview and health]
+    Preview --> Dashboard[Local SkyWatch dashboard]
+    Vision --> Encoder[FFmpeg H.264 encoder]
+    Encoder --> Tunnel[cloudflared on loopback 18554]
+    Tunnel --> RTSP[Factory-AIoT RTSP]
+    RTSP --> Playback[WebRTC player and widget 82]
+    Sensor[Ultrasonic sensor] --> ESP[ESP32]
+    ESP --> Broker[Factory-AIoT MQTT over WSS]
+    Broker --> ESP
+    Broker <--> Dashboard
+    ESP --> Relay[Relay and low-voltage indicator]
+    Simulation[Simulated radar] --> Dashboard
+    Simulation --> RadarEncoder[Independent radar encoder]
+    RadarEncoder --> RadarTunnel[cloudflared on loopback 18555]
+    RadarTunnel --> RadarWidget[SIMULATED RADAR Live Camera]
+```
+
+One FFmpeg capture process opens the exact DirectShow device `Integrated Webcam` at 720p/30 FPS and paces delivered frames to the 24 FPS workshop profile. Capture and the network encoder use latest-frame handoff. The HUD separates the source, measured FPS and RTSP state, and UTC clock into three groups on a high-contrast strip. The 1280x720 local JPEG refreshes up to eight times a second. Clean shutdown removes the preview, and the HTTP service rejects previews older than three seconds.
+
+The local browser never receives MQTT or RTSP credentials. FFmpeg receives its authenticated RTSP URL through its process arguments, so a process inspector with sufficient local privileges can access it during publishing. FFmpeg diagnostics redact the RTSP URL before display. The dashboard binds exclusively to loopback and accepts relay writes only from the local dashboard origin. The physical relay receives exclusively manual commands.
+
+## Factory-AIoT configuration
+
+| Function | Configured value |
+| --- | --- |
+| Dashboard | [God eye, ID 13](https://iot.kh-drdc.com/?dashboardId=13) |
+| Live Camera | Widget 82, `Detechtion` |
+| Simulated radar Live Camera | `factory.io/Kaine/skywatch_simulated_radar` |
+| Broker and username | `wss://iot-mqtt-broker.kh-drdc.com/`, `Kaine` |
+| RTSP host | `iot-rtsp.kh-drdc.com` |
+| Stream path | `factory.io/Kaine/esp32_object_detechtion` |
+| Playback | [Direct WebRTC player](https://iot-webrtc.kh-drdc.com/factory.io/Kaine/esp32_object_detechtion) |
+| Local tunnel | `127.0.0.1:18554` |
+
+Live mode starts the local preview as soon as it receives webcam frames. The launcher reports Factory-AIoT RTSP status separately. If the server rejects the publisher, restart with the publishing credentials from widget 82's Connect tab. Use an account authorized to view the stream to verify the live HUD in widget 82. [Factory-AIoT widget guide](https://iot.kh-drdc.com/help)
+
+The simulated radar is available on the local dashboard and at the standalone radar page. The Factory-AIoT **SIMULATED RADAR** Live Camera uses its own H.264 feed at 640x480 and 15 FPS, with a separate tunnel on loopback port 18555. The video renderer follows a monotonic frame clock and skips missed slots after a stall. [Standalone radar](http://127.0.0.1:8765/radar)
+
+
+The older Factory-AIoT Textbox, widget 83, remains assigned to God eye. Its topic and device configuration are preserved. The workshop launcher needs only RTSP, and the separate radar publisher never uses the ESP32 topic.
+
+## MQTT contract
+
+All SkyWatch messages are UTF-8 JSON with QoS 0 and no retain flag. The dashboard considers readings and the device offline after eight seconds without fresh messages. The firmware reports sensor and device status about every two seconds while connected. `timestamp_ms` is Unix time in UTC milliseconds or `null` before clock synchronization.
+
+| Topic | Direction and fields |
+| --- | --- |
+| `factory.io/Kaine/esp32_ultrasonic` | ESP32 → dashboard. `distance_cm`, `timestamp_ms`, `sensor_status` (`ok`, `no_echo`, `out_of_range`), `connectivity_status`. Distance is `null` on measurement failure. |
+| `factory.io/Kaine/skywatch/device/status` | ESP32 → dashboard. `boot_id` changes with each MQTT session. Also sends `connectivity_status`, `relay_ready`, `timestamp_ms`. |
+| `factory.io/Kaine/skywatch/relay/set` | Dashboard → ESP32. `state` (`on` or `off`), `request_id`, `boot_id`, `issued_at_ms`. The session and short timestamp window constrain stale ON commands. |
+| `factory.io/Kaine/skywatch/relay/state` | ESP32 → dashboard. `state`, `boot_id`, `request_id` for an acknowledgement or an empty string for periodic state feedback. The state reflects the GPIO command. |
+
+The three `skywatch` topics are project additions and need broker ACL confirmation. Sensor measurements remain independent of the animated simulation. Relay feedback confirms the commanded GPIO state. The bench test must verify physical contacts and indicator behavior separately.
+
+## Hardware, evidence, and workshop script
+
+- [Bench wiring and provisioning](firmware/README.md)
+- [Test evidence and outstanding checks](VALIDATION.md)
+
+1. Start the local dashboard and one camera service. Show the Integrated Webcam and fly the physical FPV drone in view. Confirm that the green **DRONE** box follows the drone, shows its model confidence, and clears after the drone leaves. Read the timestamp and actual frame rate.
+2. Sign in to the direct WebRTC player and the God eye dashboard. Compare the visible feed with the local timestamp, then verify widget 82. Use the running soak report for the ten-minute streaming test.
+3. After the ESP32 is provisioned, place a flat target at two measured distances. Compare the displayed centimeters and disconnect the sensor to demonstrate the failure status. Reconnect Wi-Fi and observe recovery.
+4. Pause the simulated sweep, change its range, and point out the **SIMULATED** label. The ultrasonic measurement stays in its own panel.
+5. With the low-voltage indicator connected to verified relay contacts, click **On** and **Off**. Verify both the physical indicator and the ESP32 acknowledgement. Test the automatic timeout and communication-loss behavior separately from the recognition demonstration.
+6. Stop the publisher with Ctrl+C. Verify that the preview and stream stop, confirm port `18554` is free, and launch the publisher again.
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| Python or FFmpeg unavailable in a managed shell | Verify the installed executables and use the session’s per-command approval where required. |
+| Port 8765 or 18554 occupied | Identify the owning process and stop your own service through its terminal. A free alternate dashboard port can be selected with `-Port`. |
+| Integrated Webcam cannot open | Close any other webcam owner. Use FFmpeg’s DirectShow device listing to check the exact device name. |
+| Startup reports a missing drone model | Run `.\setup.ps1` to download and hash-check `models/drone-yolo11n-480.onnx`. |
+| WebRTC returns 401 | Authenticate in the player using approved playback credentials and separately confirm that dashboard 13 can display widget 82. |
+| MQTT offline | Verify the MQTT credential, WSS path `/`, TLS trust and the broker’s MQTT topic ACLs. |
+| Dashboard shows stale sensor data | Check ESP32 power, Wi-Fi, MQTT subscription, device clock and the exact sensor topic. |
+| Relay controls disabled | Verify that the device is online, the relay is armed in firmware, clock sync has completed and both sides can access their relay topics. |
+| Preview works while stream shows Connecting | Local capture is active. Check the RTSP password, cloudflared and publisher events for Factory-AIoT connectivity. |
+
+The drone model is `yolo11n-drone-480.onnx` from [pnt2110/anti_done](https://huggingface.co/pnt2110/anti_done). It is a one-class drone model; review its mixed data-source license before redistribution. Firmware uses ESP-IDF’s [ESP-MQTT component](https://docs.espressif.com/projects/esp-idf/en/v5.4.4/esp32/api-reference/protocols/mqtt.html).
