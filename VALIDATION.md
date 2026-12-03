@@ -1,0 +1,255 @@
+# SkyWatch AI validation
+
+## Live physical drone detection — December 2, 2026
+
+- At 16:09:33 +07:00 a physical FPV drone was placed in front of the running Integrated Webcam. Live telemetry changed from `drone.visible: false` to `true` and reported `detections: ["DRONE"]`. The first confirmed capture was at `(608, 469, 40, 35)` with confidence `0.4013` and `tracking: true`; re-running the detector on the saved preview returned **DRONE 38%**.
+- A 60-second capture sampled 22 visible telemetry updates with mean confidence `0.4645` and a peak of `0.7002`. A second aligned capture re-ran the detector directly on `runtime/preview.jpg` and saved **DRONE 62.7%** at `(831, 330, 49, 38)` in `runtime/live-drone-detection-verified.jpg` at 16:12:12 +07:00.
+- The running publisher stayed at 24.0 FPS with 13.47–17.91 ms inference, zero dropped input frames, and encoder FPS of 23.53–23.55. The existing RTSP reconnect count remained 2. Evidence files are `runtime/live-drone-detection.jpg` (SHA-256 `BE6726DB1416800A091B5B0B09F9408092199780B77D9BF55C23AA856EB961D2`), `runtime/live-drone-detection-best.jpg` (`6677B5F12F0DA6E917E0AC76621157CB92A8D9B7D07C9B39D40B655A1B8AE517`), and `runtime/live-drone-detection-verified.jpg` (`1B2D0896E48CCF3AEA8248711F4CA7DF6F175A05991B2525B7BA6C9DB58F8FAD`), with matching JSON records.
+- CLIP crop checks on the live detections were mixed: `verified-tight` ranked other object or scene at 73.9%, while `verified-context` ranked other object or scene at 60.2%. CLIP also rejected a known FPV fixture tight crop, so it was not used to accept or reject the live box. The live detection is based on YOLO telemetry plus the saved annotated previews.
+
+## Live drone-only recognition — December 2, 2026
+
+- The live camera path now uses the one-class `yolo11n-drone-480.onnx` model at a 0.35 confidence threshold and draws only green **DRONE** boxes. The model SHA-256 is `18ED145BBD5CA83163ECF9E6513C8B6F36715749A13C377220FDC14117EE5F02`.
+- On a 1280×720 FPV quadcopter fixture the model returned **DRONE 63%** at `(164, 3, 108, 72)`. The Ingenuity frame returned **DRONE 50%**. The racing-drone lineup, coffee image, and ordinary-object preview returned no detections. A repeated-image benchmark measured 39.65 ms median, 43.64 ms p95, and 26.1 inference FPS at 480 pixels.
+- The production recognition loop was exercised without the physical webcam by feeding 120 controlled 1280×720 frames through `recognize.run`. It annotated **DRONE** on 119 frames at **24.0 FPS**, followed a moving drone box by **233 pixels**, and recorded 20.17 ms inference, 40 preview JPEG updates, and `detections: ["DRONE"]` in telemetry. A separate empty-scene run cleared the box **0.813 seconds** after the drone scene ended and left `drone.visible: false`.
+- The detector returned one drone on all 30 benchmark frames. On the active live camera preview, the new model returned zero detections across 20 samples while the old NanoDet build reported a chair. No physical drone was present in the current camera view. OpenCV decoding is covered for both standard YOLO tensors and YOLO26 end-to-end output. Eight Python regressions passed, including tracker hold, optical-flow following, 0.8-second expiry, and off-screen rejection. The loopback annotated-RTSP test decoded 60 frames and reported `DRONE`. Python compilation and the JavaScript syntax check passed.
+- `setup.ps1` now downloads and hash-checks the drone model, and `start.ps1` enables drone recognition by default. `-NoRecognize` restores the HUD-only path. The existing live and radar publishers remained active at 24.0 FPS and their configured Factory-AIoT paths; the local dashboard served the updated **Drone detection** label and radar page.
+- A physical FPV drone was later detected by the live webcam; see **Live physical drone detection** above. Factory-AIoT playback of the new overlay remains unverified. The earlier launcher was still running the previous NanoDet build and holding the webcam and stream at the time of this section, so a restart was required before live validation.
+
+## Live NanoDet and offline drone photos — December 2, 2026
+
+- The live 1280×720 local preview rendered a red chair with a box and **CHAIR 49%** at 06:56:31 UTC. The Factory-AIoT Detechtion widget showed the same chair with a box and **CHAIR 48%** on a later frame. A controlled cup input verified that the renderer received NanoDet's `(x, y, width, height)` of `(354, 21, 522, 613)` and displayed the model score `0.620934` as **62%**. The preview and RTSP encoder receive the same annotated frames.
+- A later ten-second publisher spot check showed 24.0 capture FPS, 23.98 camera encoder FPS and 14.99 radar encoder FPS, with zero additional reconnects. The latest NanoDet inference took 19.32 ms on the separate recognition worker. Relay readiness was false. The running launcher was left active and streaming settings and radar code were preserved.
+- Offline CLIP ran on CPU with local, SHA-256-verified assets in roughly 38–51 ms of model inference per photo. These test inputs were public fixtures and a local negative control. The seven user photographs were unavailable in this workspace and were not tested.
+
+| Offline fixture | Highest-ranked description | Top relative score | Combined drone score |
+| --- | --- | ---: | ---: |
+| FPV racing quadcopter by Clicklabs | Camera drone (wrong subtype) | 70.7% | 82.9% |
+| Racing drone lineup by Dmyers86 | FPV drone | 78.8% | 99.0% |
+| Coffee photo | Other object or scene | 86.5% | 3.4% |
+
+The scores compare the four candidate descriptions and are uncalibrated. The batch JSON is in `runtime/drone-photo-validation.json`. The setup command verified installed dependencies and local asset hashes with package-index access disabled. The invalid-input check processed a valid photo, rejected a non-image, and returned exit code 1. All four project regressions and `pip check` passed. [FPV Quadrocopter.jpg](https://commons.wikimedia.org/wiki/File:FPV_Quadrocopter.jpg) · [Actual Race Drones.jpg](https://commons.wikimedia.org/wiki/File:Actual_Race_Drones.jpg)
+
+## Video performance optimization
+
+The workshop retains a 720p/24 FPS webcam target and an independent 15 FPS simulated radar. In two simultaneous 28-second local encode/decode runs, the production H.264 encoder sent a 720p moving fixture and the actual radar renderer to separate loopback FFmpeg decoders.
+
+| Local input | Decoded FPS | Frame ready → encoder input median / p95 | Frame ready → local decode median / p95 |
+| --- | ---: | ---: | ---: |
+| 720p fixture, 24 FPS target | 24.001 | 1.37 / 1.96 ms | 47.39 / 50.60 ms |
+| Radar alongside 24 FPS fixture | 14.999 | 0.59 / 0.87 ms | 69.61 / 70.98 ms |
+| 720p fixture, 30 FPS target | 29.999 | 1.16 / 1.62 ms | 38.62 / 41.31 ms |
+| Radar alongside 30 FPS fixture | 15.001 | 0.54 / 0.95 ms | 69.33 / 71.60 ms |
+
+All four sender runs reported zero writer queue drops and zero FFmpeg drop or duplicate increments. The latency marker was timed in the local producer and after complete decoded output. The measurement excludes the camera sensor, remote transport, and browser display. The previous live launcher held the webcam lock throughout this check, so the updated DirectShow capture path and its physical-camera frame rate remain unverified.
+
+All four existing regressions passed. The annotated loopback check decoded 60 frames and verified optional cup recognition. A simulated encoder exit verified automatic background replacement and tunnel reuse. The asynchronous preview worker wrote and decoded a 1280×720 JPEG. Existing stream paths, workshop replay, and ESP32 and relay settings were preserved.
+
+## Final 30-minute High-quality endurance — December 2, 2026
+
+**Failed. Streaming integration remains unvalidated.** The measured window was 03:53:16.404–04:23:16.404 UTC. Both existing feeds were active at their configured targets of 720p/24 FPS for camera and 15 FPS for radar. Both widgets started in High on their original paths. The camera publisher reconnected twice and radar three times after FFmpeg broken pipes. Both recovered.
+
+Chrome captured five camera and six radar WHEP session-creation POSTs returning HTTP 201 during the window, plus eleven cleanup DELETEs returning HTTP 404 with `session not found`. No source timeout appeared in the captured requests. Cloudflared logged zero DNS lookup failures. The retained browser samples recorded at least 18 ICE lookup errors, freezes on both feeds, and replacement peers. Both widgets were Live at the five- and ten-minute checks and after the run. Continuous visible playback failed. A browser automation timeout prevented complete decoded-frame coverage at the later checkpoints.
+
+The [administrator report](FACTORY-AIOT-NETWORK-REPORT.md#final-30-minute-high-quality-endurance-test) contains the five-minute metrics, exact disconnect and recovery timestamps, and the limits of the Chrome capture.
+
+## Live WHEP quality comparison — December 2, 2026
+
+- Both original RTSP publishers ran through the existing launcher. During the browser comparison, 209 roughly one-second samples showed advancing frames and zero reconnects on both original paths. The camera recovered from one later reconnect outside the comparison window.
+- Low initiated `/low/whep` POSTs at 03:34:20.766 UTC for radar and 03:34:20.767 UTC for camera. Both returned HTTP 201 and played. High requested the original path for radar at 03:37:06.742 UTC and camera at 03:46:12.198 UTC. Both returned HTTP 201 and played. The later camera High request fell outside the synchronized publisher sampling window.
+- No source timeout was captured with both original publishers healthy. Cleanup DELETEs returned HTTP 404 with `session not found` during a quality switch and dashboard departure. The earlier camera HTTP 400 source timeout remains a separate event. Exact timestamps, response details and evidence paths are in the [administrator report](FACTORY-AIOT-NETWORK-REPORT.md#live-comparison-of-low-and-original-quality).
+
+## Network stability diagnostics — December 2, 2026
+
+| Check | Measured result |
+| --- | --- |
+| Windows DNS | Wi-Fi 3 used DHCP and gateway DNS at `192.168.18.1`. The Cloudflare Access RTSP, WebRTC and dashboard hostnames each answered 5/5 A and 5/5 AAAA queries. Direct comparison queries to the gateway and `1.1.1.1` also resolved all three names. |
+| Latency and loss | In parallel 61-probe ICMP samples from 10:07:52 to 10:08:53 ICT, the gateway lost 0 replies at 2 ms mean RTT. Cloudflare `1.1.1.1` lost 2 replies at 52 ms mean. Each service hostname lost 1 reply at 50 ms mean. The historical logs show a different private source subnet, so these samples describe the morning path. |
+| HTTPS and WHEP | All 15 HTTPS root probes returned a response in 240–340 ms over HTTP/1.1. RTSP and dashboard returned 200 and the WebRTC root returned 404. Unauthenticated GET and OPTIONS probes of the configured WebRTC routes returned 401 with the MediaMTX Basic challenge. The historical signed-in WHEP POST 400/401, OPTIONS 401, DELETE 404, and HTTP/2 errors still need timestamp-matched browser and service logs. |
+| Publisher timing | On December 1 at 23:52:32 ICT (16:52:32 UTC), both cloudflared clients reported a DNS lookup failure and both FFmpeg processes exited. Of 62 webcam retries, 11 had a radar retry within 1 second, 24 within 5 seconds, and 52 within 30 seconds. Radar logged 60 retries. The paired final interruption at 00:27:10 ICT was excluded. Other cloudflared records include TCP resets, EOFs and connect timeouts. |
+| WebRTC correlation and verification | Earlier Chrome captures showed both peers replaced during a 600.641-second RTSP window with zero publisher reconnects. Available WHEP records lack the per-request timestamps needed to correlate them with later publisher retries. No fix was confirmed and the publishers were inactive during the morning checks. Post-fix verification of both widgets remains pending. |
+
+The [Factory-AIoT administrator report](FACTORY-AIOT-NETWORK-REPORT.md) contains the UTC event timeline, endpoint measurements and the requested server-side correlations.
+
+## WebRTC playback follow-up — December 2, 2026
+
+- **Chrome receiver statistics.** During the earlier healthy RTSP window, Factory-AIoT replaced both WebRTC peers while the upstream encoders and tunnels stayed active. The earlier peer pair showed ICE `completed` and DTLS `connected`. Replacement peers reached ICE `connected` after `checking`. Each peer in the last captured pair reported six candidate errors with code 701. Two were STUN host lookups and four were TURN host lookups. Both peers still connected and decoded video. The dumps retained the replacement peers, so they could not show the terminating transition of the earlier peers. The last shared decode span was 76.542 seconds at 23.76 FPS webcam and 14.93 FPS radar, with five reported freezes per feed. [WebRTC ICE error reference](https://developer.mozilla.org/en-US/docs/Web/API/RTCPeerConnectionIceErrorEvent)
+- **Chrome console.** On the signed-in God eye dashboard, Chrome reported WHEP `POST` failures with HTTP 400 and 401, `OPTIONS` with HTTP 401, and WHEP session `DELETE` with HTTP 404. WHEP requests also reported HTTP/2 protocol errors and timeouts. A separate request to the dashboard's `/version.json` timed out. The console established which HTTP operations failed. It did not establish why the upstream service rejected them or whether the DELETE 404 was cleanup after the session had expired. Chrome's Network panel could not be inspected further after computer-use approval timed out, so response bodies and precise request ordering remain unavailable. [MediaMTX WebRTC playback documentation](https://mediamtx.org/docs/read/webrtc)
+- **Current publishing interruptions.** The earlier 600.641-second dual-publisher pass remains valid for that window. During this follow-up the running publishers also began reconnecting, so the present outage could not be isolated to playback by holding RTSP steady. Cloudflared logged TCP resets while reaching the RTSP hostname over HTTPS. FFmpeg logged RTSP muxer broken pipes and the watchdog recorded missing frame progress. At the last sample the webcam and radar had accumulated 59 and 57 reconnects respectively. Both had resumed publishing, but a fresh uninterrupted ten-minute playback window was not verified.
+- **Attribution.** The evidence establishes intermittent network or tunnel failures and WHEP signaling or session errors. It does not establish which component initiated the earlier peer replacements during steady RTSP. A browser-only decoder defect is insufficient to explain the HTTP and tunnel failures. Distinguishing Factory-AIoT authentication or retry behavior from MediaMTX session closure and the intervening network requires timestamp-matched WHEP response details and service-side logs. [MediaMTX logging documentation](https://mediamtx.org/docs/features/logging)
+
+Only this validation record was changed. The configured 720p/24 FPS webcam and independent 15 FPS radar, stream paths, credentials, ESP32 firmware, and disabled relay arming were preserved.
+
+## Final stabilization
+
+| Check | Observed result |
+| --- | --- |
+| Dual Factory-AIoT RTSP publishing | 600.641 seconds of advancing webcam and radar frames across 595 valid samples, using the same encoder and tunnel for each feed. The webcam advanced 14,436 frames (24.03 FPS across the window) and radar advanced 8,702 frames (14.49 FPS). Both reported zero RTSP reconnects, FFmpeg drops, or FFmpeg duplicates. The webcam writer's drop counter held at 308, and the radar writer's counter rose from 78 to 281. Writer drops happen before FFmpeg. |
+| Signed-in WebRTC playback | Both cards played, but the browser did not pass the uninterrupted ten-minute check. The radar briefly showed Connecting during the first check, and a repeat diagnostic showed both WebRTC peer connections had been replaced again while the same RTSP publishers continued. Chrome's adaptive view decoded the webcam at 640x360 and radar at 480x360. The final 76.542-second overlap decoded an average of 23.76 webcam FPS and 14.93 radar FPS. Chrome recorded five freezes per feed in that interval. |
+| Encoder and tunnel diagnosis | Neither publisher logged an encoder failure during the measured RTSP window. Earlier cloudflared logs showed intermittent DNS failures for `iot-rtsp.kh-drdc.com` at the same times FFmpeg reported broken pipe or invalid input and retried. A new Windows DNS probe returned A and AAAA records. The browser reconnect during this test did not coincide with a publisher restart. |
+| Updated radar pacing and webcam HUD | The monotonic radar clock passed a 29.391-second isolated RTSP check at 15.01 encoder FPS, with zero queue drops or reconnects. The 720p HUD rendered with larger source, frame rate, stream state, and UTC text. The camera loopback decoded 60 frames and all four existing Python regressions passed. The updated code is staged for the next normal launch. |
+| Legacy Textbox and safeguards | The signed-in editor offered move and resize controls plus Save and Cancel. It exposed no layout-only detach. Widget 83 and its MQTT topic were left intact. The workshop uses no ultrasonic data, ordinary-object recognition remains optional, and the prerecorded Ingenuity replay remains labeled. ESP32 firmware was not modified and relay arming remains disabled. |
+
+Publisher samples are in `runtime/dual-stabilization.json`. Sanitized browser counters are in `runtime/webrtc-dual-stabilization-summary.json`. The peer replacements occurred downstream of the unchanged RTSP publishers. The observations do not isolate a browser, network, or Factory-AIoT playback-service cause.
+
+## Drone-focused workshop integration
+
+| Check | Observed result |
+| --- | --- |
+| Signed-in God eye camera | Widget 82, Detechtion, displayed actual live video carrying the SkyWatch 24.0 FPS HUD after an earlier Connecting state. A later page reload again showed Connecting. This confirms playback during the existing authenticated session and leaves playback continuity unverified. |
+| Authenticated camera RTSP and automatic recovery | The existing publisher recovered without intervention. After its last logged DNS failure at 22:23:51 local time, the next encoder reported its first frame at 22:23:56. The same encoder and tunnel reached 28,378 frames and 1,186.17 seconds of encoded media at 23.92 FPS and 1x speed. Its encoder counters showed zero drops and duplicates. The accumulated service counters showed 315 capture skips, 60 queue drops in the current encoder session, and 120 earlier RTSP reconnects. |
+| Cloudflare origin failure | Cloudflared logged `lookup iot-rtsp.kh-drdc.com: no such host` at the same times that FFmpeg failed. Windows returned A and AAAA answers in a later read-only check. The evidence identifies intermittent client-side resolution failures. The upstream reason for those failures remains open. The publisher now increases retry delays up to 30 seconds for transient failures and stops retrying on a 401. |
+| Factory-AIoT radar setup | The widget catalog offered Live Camera, Video URL, Textbox, Telegram, Graph, and Map as receive-side types. Created the separate **SIMULATED RADAR** Live Camera on God eye and verified the platform's assigned path `factory.io/Kaine/skywatch_simulated_radar`. The legacy Textbox, widget 83, remains assigned to God eye. There was no unassigned option. A new destination dashboard requires separate device credentials. |
+| Simulated radar RTSP | A temporary local RTSP receiver decoded 150 changing radar frames while the existing webcam publisher was active. The radar run reported 15.06 encoder FPS, zero queue drops, zero codec drops and duplicates, 8.38% CPU relative to one logical core, and 120.36 MiB mean summed working set for the test harness, encoder, and receiver. |
+| Updated publisher recovery and cleanup | On loopback, the publisher resumed and sent at least 20 frames through a replacement encoder in 5.39 seconds after the encoder was stopped. With an FFmpeg listener standing in for the tunnel, it recovered in 8.59 seconds after the listener was stopped. The publisher shut down and released its loopback port. |
+| Existing remote camera resources | A ten-second process-tree sample measured 181.66% CPU relative to one logical core and 1,626.60 MiB mean summed working set. This includes all sampled descendants and may count shared pages more than once. These figures are for the pre-existing session and exclude the separate radar loopback harness. |
+| Local presentation and regressions | The existing local server served the updated workshop HTML, a live webcam JPEG, and the independent radar endpoint. OpenCV decoded all 66 replay frames. A JavaScript harness confirmed the hand-placed box follows the visible passes, disappears when Ingenuity leaves the frame, and runs alongside the independent radar animation. Four existing Python regressions passed, and the separate camera RTSP loopback decoded 60 frames. Relay readiness was false. |
+
+The earlier authenticated launcher still held the webcam during these checks. A new dual-stream start requires the RTSP password in a masked prompt and release of the previous launcher. Remote radar publishing and signed-in playback, a continuous dual-stream run, and clean shutdown and restart of the updated launcher are pending. The optional NanoDet implementation, original `camera.py`, ESP32 firmware, and MQTT topics remain in place. The radar uses its own stream and no physical distance values.
+
+## Final workshop build
+
+The camera benchmark used one Integrated Webcam at 1280×720, the updated recognition pipeline and local H.264 encoding. Each profile ran for 18 seconds. CPU is the share of one logical core across the measured recognition and FFmpeg processes. Working set is the sum for those processes.
+
+| Target FPS | Encoder FPS | Capture skips / queue drops / encoder drops | Mean CPU | Mean working set |
+| ---: | ---: | ---: | ---: | ---: |
+| 20 | 20.07 | 0 / 0 / 0 | 54.73% | 188.83 MiB |
+| 24 | 23.97 | 0 / 0 / 0 | 65.15% | 189.42 MiB |
+| 30 | 30.01 | 0 / 0 / 0 | 68.56% | 190.62 MiB |
+
+24 FPS is the workshop default. It sustained the target in the short benchmark and retained more processing headroom than 30 FPS. A loopback RTSP receiver decoded 60 annotated frames using the updated sender and a controlled cup image. All four workstation regressions and JavaScript syntax checks passed. A live status and JPEG probe confirmed one FFmpeg webcam capture process alongside the RTSP encoder and a 960×540 preview.
+
+The radar animation logic advanced for 600 simulated seconds in a Canvas test without broker or sensor data. The prerecorded Ingenuity segment is a 9.9-second 1280×720 H.264 asset served over HTTP. The local page labels it as prerecorded with an illustrative overlay and live detection off. Optional hardware is collapsed and unavailable distance is hidden. Firmware, relay arming and `camera.py` were preserved. [Ingenuity footage credit](https://science.nasa.gov/resource/mastcam-z-video-of-ingenuity-taking-off-and-landing/)
+
+The Factory-AIoT public dashboard shell returned HTTP 200 and the direct player returned HTTP 401. The browser access host was unavailable. The signed-in widget 82 playback check and inspection or editing of widget 83 require an authorized browser session. The local animated radar remains the verified presentation surface.
+
+### Final authenticated workshop attempt
+
+The live validation ran to its 730-second limit. The longest uninterrupted advancing publisher interval was **496.657 seconds**, so the 600-second live criterion failed. MQTT subscriptions were healthy in all 573 advancing-frame samples. The logs recorded RTSP broken pipes and Cloudflare origin connection failures. The camera supervisor retried five times and resumed publishing automatically. After the second observed broken pipe, it resumed in about 13 seconds. The planned forced encoder and tunnel recovery tests were gated on a passing ten-minute run and did not execute.
+
+The live capture averaged 23.95 FPS. The last encoder reported 11,837 frames, 23.38 FPS, 1.00× speed, zero encoder drops and zero duplicates. The current capture counted 11 skipped input frames and the one-slot encoder queue counted 304 evictions. The launcher's sampled descendant tree averaged 135.18% of one logical CPU and 1,184.62 MiB summed working set, with a 1,638.36 MiB peak. These are process-tree figures and can include other descendants and shared pages. The 24 FPS bench profile measured 65.15% of one core and 189.42 MiB for recognition and FFmpeg only.
+
+The launcher returned to local recognition with authenticated MQTT, relay readiness false, and no listener on port 18554. The entire replay asset decoded successfully through the local HTTP route. Raw evidence is in `runtime/live-validation.json`, `runtime/workshop-stream-events.log`, and `runtime/camera-720p-20.json` through `runtime/camera-720p-30.json`.
+
+## Final communication validation
+
+### Local recognition and authenticated sensor telemetry
+
+The observer polled the local dashboard for 610.125 seconds starting at 09:12:13 UTC, with no HTTP errors. The longest poll gap was 0.297 seconds. The existing authenticated Factory-AIoT subscriptions carried 179 distinct sensor arrivals on the configured `factory.io/Kaine/esp32_ultrasonic` path. Median arrival spacing was 2.016 seconds, with an overall rate of 0.293 Hz including a 248.953-second arrival gap. Gap analysis estimated 125 missing nominal slots. The QoS 0 payload has no sequence counter, so the estimate cannot distinguish an unpublished slot from a lost message.
+
+The dashboard detected stale ESP32 status at 306.047 seconds, 8.047 seconds after the last sensor arrival, and restored it at 547.031 seconds while its own MQTT session and local recognition stayed active. The cause of this observed interruption was unspecified. This capture did not demonstrate uninterrupted sensor telemetry. Cross-clock sample-to-dashboard latency was an **estimate**, with median 1,726 ms and p95 2,251 ms. It includes firmware sampling and publish scheduling, timestamp error, broker transit, and the dashboard's clock.
+
+In 120 process-tree samples the mean CPU use was 68.04% of one logical core, about 2.13% of 32-core logical capacity. Aggregate working set averaged 226.63 MiB and peaked at 233.45 MiB. Local recognition averaged 26.21 FPS. The four application regressions also passed, including stale-device handling.
+
+The stream contained both `no_echo` and `ok` sensor statuses. A 23-second passive COM9 check and the dashboard each observed seven `ok` and four `no_echo` statuses. The `ok` values were excluded as physical distance validation because the requested disconnected wiring state was unconfirmed. Relay readiness stayed false. Detailed measurements are in `runtime/communication-local.json`.
+
+### Authenticated annotated RTSP with concurrent MQTT
+
+- The Live launcher accepted credentials through masked prompts. FFmpeg published to the existing Factory-AIoT RTSP path while the dashboard's authenticated MQTT session stayed Online. At the final live probe, the same FFmpeg and cloudflared PIDs were active, retries were zero, and the encoder reported 14,971 frames, 627.8 seconds of media, 23.85 FPS, 1.00× speed, 1,938 encoder drops, and zero duplicates. Recognition reported 1,929 skipped input frames, a separate counter.
+- The joint observer ran 610.125 seconds. Its strict longest series of advancing frame samples was 594.015 seconds because the dashboard marked vision telemetry briefly stale near startup. A tail probe confirmed the same publisher pair and advancing counters approximately 611.73 seconds after that stale interval ended. This verifies more than ten minutes of publisher runtime and encoded media. Browser playback continuity was outside this evidence.
+- The observer counted 284 distinct sensor arrivals at an overall 0.465 Hz. Median spacing was 2.016 seconds, the largest gap was 28.141 seconds, and gap analysis estimated 34 missing slots. ESP32 was stale for 20.296 seconds in this run while camera publishing and the dashboard's broker connection continued. Estimated sample-to-dashboard delay was 1,594 ms median and 3,786 ms p95. Uninterrupted ESP32 telemetry remained unverified. Mixed sensor statuses were excluded from distance validation.
+- Mean process-tree CPU use was 111.08% of one logical core, about 3.47% of the machine's 32 logical CPUs. The 95th percentile was 130.13% of one core. Summed process working set averaged 311.55 MiB and peaked at 328.49 MiB, including shared pages counted by each process. Recognition averaged 27.25 FPS while the encoder reached 23.85 FPS by the tail probe.
+- Factory-AIoT dashboard HTML returned HTTP 200 and the direct WebRTC player returned HTTP 401 without playback credentials. Browser automation was unavailable. Signed-in playback in widget 82 remains unverified. A passive COM9 monitor after the short ESP32 outage observed 49 serial sensor lines and no logged reset or reconnect during its window. No approved, controlled board-only radio interruption was performed while powered, so the spontaneous outages cannot stand in for that test.
+
+The bounded Live launcher exited 0 and released port 18554. The dashboard returned to local recognition with MQTT and ESP32 Online and relay readiness false. Evidence is in `runtime/communication-remote.json`, `runtime/communication-remote-tail.json`, and `runtime/communication-passive-outage.json`. No router, firmware, camera, dashboard design, or Factory-AIoT path changes were made.
+
+## NVS-only reset and Wi-Fi recovery
+
+- The operator approved using the laptop's Wi-Fi and clearing NVS on COM9. The deployed partition table matched the build. The verified NVS range was `0x9000–0xEFFF` (size `0x6000`). Only this range was erased. Readback confirmed all bytes were erased and the partition table was unchanged before resetting the board.
+- Secure USB provisioning selected the laptop's connected SSID without displaying it. The operator entered the Wi-Fi and MQTT passwords through masked prompts. The board acknowledged provisioning and the tool exited 0.
+- The dashboard reported MQTT Online with active subscriptions and ESP32 Online. It received a physical-board telemetry payload with `sensor_status=no_echo` and `distance_cm=null`. Relay readiness was false.
+- During a controlled COM9 reset, ESP32 changed to Offline while the dashboard's MQTT connection stayed Online. After reset release, serial logs confirmed Wi-Fi association, IPv4 assignment at 2.83 seconds, and authenticated Factory-AIoT MQTT at 9.91 seconds. Dashboard telemetry resumed at 10.55 seconds without manual intervention. This test measured automatic recovery after a reset. A Wi-Fi interruption while the ESP32 remains powered was not exercised.
+- The application, bootloader, router settings, camera source, and dashboard code were preserved. The HC-SR04 and relay remained disconnected. Recovery timings are recorded in `runtime/esp32-reprovision-restart.json`.
+
+## ESP32 Wi-Fi troubleshooting
+
+- Windows showed the laptop connected on **2.4 GHz, channel 6, WPA2-Personal with CCMP**, using 802.11ax. A nearby-network scan succeeded and detected the laptop's current access point.
+- The board's deployed NVS partition matched the build layout. A read-only, in-memory check validated the SkyWatch SSID, Wi-Fi password and MQTT password records for integrity and expected format. The saved SSID differed from the laptop's active network and did not appear in the laptop scan. The check emitted only booleans and matching AP metadata. No SSID or credential was printed or saved to project files. The firmware booted past provisioning and initialized station mode. The check does not establish that the Wi-Fi password is correct.
+- One 32-second COM9 capture recorded a SkyWatch boot, station initialization, 16 disconnected-sensor `no_echo` samples and seven MQTT connection failures. It captured no Wi-Fi association, numeric disconnect reason, IPv4 assignment, panic or board MQTT login. The laptop scan indicates the saved network may be unavailable, but does not establish what the ESP32 radio can discover. A DHCP failure cannot be diagnosed without evidence of association.
+- The existing handler clears network state on station disconnect or lost IPv4. The main loop requests Wi-Fi connection every five seconds until an IPv4 event sets the state, and ESP-MQTT is configured to retry separately. The deployed firmware does not log the Wi-Fi disconnection event's reason field. Reference codes include 201 for no AP found, 202 for authentication failure, 203 for association failure, 204 for handshake timeout, and 210–212 for AP exclusion by security, authentication threshold, or signal strength. None of these codes was observed. [ESP-IDF Wi-Fi reason codes](https://docs.espressif.com/projects/esp-idf/en/v5.4.4/esp32/api-guides/wifi.html#wi-fi-reason-code)
+- Dashboard MQTT and subscriptions remained healthy. ESP32 remained Offline, no sensor payload arrived, and relay readiness remained false. No firmware, NVS settings, router configuration, camera source or dashboard source was changed. Reprovisioning awaits confirmation of the intended network and approval to clear the NVS settings partition if needed.
+
+## Wi-Fi and authenticated MQTT integration
+
+| Check | Observed result |
+| --- | --- |
+| USB provisioning on COM9 | The operator entered credentials in local masked prompts. The provisioner received the board's NVS acknowledgement and exited 0. The board subsequently booted without advertising initial provisioning. No credentials were printed or written to project files. |
+| Board Wi-Fi and MQTT | Two filtered serial checks observed the SkyWatch boot, station-mode initialization, and a connection-open failure. No Wi-Fi association transition, IPv4 lease, or board MQTT authentication was observed. The failure reason is not yet established. |
+| Authenticated dashboard MQTT | Relaunched with `start.ps1 -Mode Local -ConnectMqtt` after separate masked password entry. The local API changed from MQTT Offline to Online and recorded `MQTT connected` and `MQTT topics subscribed`. |
+| Board and sensor panel | ESP32 stayed Offline and the dashboard had no sensor payload. The disconnected HC-SR04 reported `distance_cm=null sensor_status=no_echo` on USB. Relay readiness remained false. |
+| Reconnection | Board-level Wi-Fi and MQTT failover require an initial successful Wi-Fi connection and remain unverified. Previous loopback MQTT reconnect evidence is recorded below. |
+
+Camera and dashboard source and design were preserved. The ESP32 was not reflashed. Sanitized serial evidence is in `runtime/firmware-network-boot.log` and `runtime/firmware-network-diagnostic.log`.
+
+## USB-only flash and boot verification
+
+- The operator approved flashing the compiled firmware to COM9. The USB serial adapter still enumerates as `USB-SERIAL CH340 (COM9)`.
+- The application SHA-256 matches the documented ESP-IDF build. Esptool verified the application image checksum and embedded validation hash. The bootloader and partition table were present, the flash plan targets 4 MB, and the generated header leaves relay arming disabled.
+- The new `provision.py --port COM9 --check` mode passed a mock-port test. It sends the status probe without prompting for or transmitting a password. All four workstation regressions passed again.
+- The operator confirmed that only USB was connected. ESP-IDF flashed COM9 successfully. Esptool verified hashes for the bootloader, application, and partition table, then reset the board. The flash command wrote those three regions without issuing a full-chip erase.
+- At 115200 baud the board reported project `skywatch_bench`, version 1, running on ESP-IDF v5.4.4. It reported `distance_cm=null sensor_status=no_echo`, as expected with the HC-SR04 disconnected. The serial monitor observed the initial provisioning marker and the board replied to a fresh USB status probe. A second check using `provision.py --port COM9 --check` also passed. Neither check sent credentials.
+- The local dashboard API responded with MQTT and ESP32 offline, no sensor reading, and relay readiness false. The runner has no Wi-Fi or MQTT credentials. Credential provisioning and authenticated MQTT remain pending. Physical distance and relay operation were outside this USB-only check.
+
+## Physical hardware integration
+
+The operator confirmed the local dashboard’s live webcam recognition, bounding boxes, FPS display, and simulated radar. The dashboard implementation, web assets, camera service, Factory-AIoT hostnames, and existing topic and stream strings were preserved.
+
+Windows detected `USB-SERIAL CH340 (COM9)`. The read-only esptool 4.14.0 probe identified an ESP32-D0WD-V3 rev. 3.1 with 4 MB of flash. The bench configuration targets `esp32` with HC-SR04 TRIG on GPIO 25 and divided ECHO on GPIO 26. GPIO 27 is reserved and relay arming is disabled. The firmware reports sensor status on USB before Wi-Fi/MQTT provisioning. The USB provisioner accepts masked input or an approved environment source and uses no secret files. A mock USB peer verified that it probes before sending credentials, waits for an acknowledgement, and keeps dummy credentials out of output.
+
+ESP-IDF v5.4.4 built the application, bootloader, and partition table successfully. The application is 970,928 bytes, leaving 77,648 bytes in its factory app partition. Its SHA-256 is `63BFA3D42AC89288A5860A585606B62D8B315653DA37169D98A844D3D5B5D7A0`. The generated configuration confirmed secure MQTT WebSockets, the three GPIO assignments, and disabled relay arming. The generated flash plan lists the bootloader at `0x1000`, partition table at `0x8000`, and application at `0x10000`. See `firmware/build/flash_args` and `runtime/firmware-build.log`.
+
+The four workstation regressions passed, 12 Python files compiled, and JavaScript syntax validation passed. The new local MQTT mode rejected a missing credential before launching, and the existing MQTT loopback test passed. The subsequent USB-only flash and boot results are recorded above. No authenticated Factory-AIoT session, physical distance, dashboard sensor reading, or relay behavior was verified.
+
+## Final integration on December 1, 2026
+
+| Check | Result |
+| --- | --- |
+| Unified launcher | `start.ps1 -Mode Local` loaded Python dependencies and DirectShow, started the loopback dashboard, and waited for a fresh webcam JPEG. Status reported 29.56 FPS and a TV detection during the bounded run. The launch used one FFmpeg capture process. |
+| Dashboard HTTP | The annotation preview returned HTTP 200 as `image/jpeg`. Status reported recognition, measured FPS, uptime and events. MQTT and the ESP32 showed offline, the physical distance was empty, and relay readiness was false. The favicon route returned HTTP 204. |
+| Duplicate startup protection | A second launcher was rejected on a different dashboard port, and a standalone recognition command was denied the webcam lock. A separate test listener on port 18554 prevented launcher startup. |
+| Cleanup | The bounded launcher returned exit 0. Neither managed port was listening afterward. There were no remaining FFmpeg or cloudflared processes and no preview JPEG. |
+| Regression and source check | Four Python tests passed, the loopback annotated RTSP check decoded 60 frames, all 11 Python files compiled and JavaScript syntax validation passed. The original `camera.py` hash shown below still matches. |
+| Credentials and authentication | Noninteractive Live startup rejected the missing RTSP secret before launching either service. Local mode used neither remote password. The direct player again returned HTTP 401 with `Basic realm="mediamtx"`. |
+
+Browser automation was unavailable during this pass. The operator later confirmed the recognition overlay and radar visualization. Responsive layout and developer-console checks remain unreported. Authenticated Factory-AIoT publishing, the ten-minute remote soak, remote latency and failover, broker authentication, and widgets 82 and 83 are pending.
+
+## Confirmed on December 1, 2026
+
+| Check | Result |
+| --- | --- |
+| Original service preserved | `camera.py` SHA-256 remained `C913811D89F14EAFBA4B837F867B6527ED3B7946A0D5683B9002906F20FC19A6`. |
+| Camera-only local soak | Integrated Webcam → FFmpeg/libx264 → local null output. 18,000 output frames over 600.000 seconds of media and 601.322 seconds wall time. Reported 30.00 FPS, 1.00× speed, 10 dropped frames, and 8 duplicated frames. One FFmpeg process ran to exit 0 with an empty error log. |
+| Local encoder CPU | 344.531 CPU seconds, or 57.30% of one logical core on average. This is about 1.79% of the 32-logical-processor capacity. |
+| Earlier authenticated camera-only publishing | FFmpeg reported published frames. It recovered after a forced FFmpeg exit using the same tunnel and after a forced cloudflared exit using a replacement tunnel. Controlled shutdown stopped both children and released port 18554. |
+| NanoDet inference | The scikit-image coffee fixture produced a cup detection on all 60 frames. Median 55.41 ms, 95th percentile 96.71 ms, mean throughput 16.79 FPS. This is a repeated-image CPU benchmark, not an accuracy study. |
+| Integrated live recognition | A 110-second run ended at 29.74 application FPS and 16.75 ms for the last sampled inference, with 26 captured frames skipped by the latest-frame queue and zero retries. An immediate eight-second restart ended at 30.00 FPS, 16.51 ms for the last sampled inference, zero skipped frames and zero retries. The preview file was removed on shutdown. |
+| Local annotated RTSP | The production annotated encoder sent a controlled image through RTSP to a loopback FFmpeg receiver. The receiver decoded 60 frames, and the sender reported frame progress. No webcam or Factory-AIoT credentials were required for this test. |
+| Dashboard HTTP and live preview | The loopback server returned HTTP 200 for the dashboard and status API, and an image/jpeg response of 32,511 bytes while the webcam was running. Automated checks covered asset routes, origin validation, invalid requests and relay-offline rejection. |
+| MQTT reconnect and manual feedback | Paho reconnected in 1.000–1.032 s across two runs with a test peer on loopback after its first connection was closed. The dashboard cleared disconnected state, blocked relay commands offline, resubscribed, and received simulated ON and OFF acknowledgements in 0.31–0.93 ms. A stale sensor and stale device were cleared, and an acknowledgement for another device session was ignored. |
+| Hosted MQTT WebSocket upgrade | The configured TLS endpoint at path `/` returned HTTP 101 and negotiated the `mqtt` WebSocket subprotocol. No MQTT login or publication was attempted. |
+| Setup and dependency checks | The workspace setup script completed, the downloaded NanoDet model matched its SHA-256, `pip check` reported no broken requirements, the JavaScript parsed, and all four automated tests passed. |
+| Credential check | The project directory has no Git metadata, and there is no literal authenticated RTSP URL or private key in the project source scan. Runtime files are ignored by `.gitignore`. Neither RTSP nor MQTT password was available in the runner environment during this phase. |
+
+Local raw metrics are in `runtime/local-soak.progress`, `runtime/local-soak-cpu.csv`, `runtime/local-soak.errors`, and `runtime/inference-benchmark.json`. The recognition status file is overwritten on subsequent runs.
+
+## Pending checks
+
+| Check | Dependency |
+| --- | --- |
+| Direct WebRTC playback and dashboard 13 widget 82 | The dashboard shell returned HTTP 200. The direct player redirected to its trailing-slash path and returned HTTP 401 with a MediaMTX Basic authentication challenge. Confirm in an authenticated browser while the stream is live. Browser automation was unavailable in this session. |
+| Continuous live RTSP publishing for ten minutes | Provide `SKYWATCH_RTSP_PASSWORD` to the runner and ensure the test owns the webcam and port 18554. Run the soak harness and verify a clean live restart. The local soak measured capture and encoding only. |
+| Annotated publishing on Factory-AIoT | The local RTSP receiver passed. Verify the real tunnel, exact stream path, remote playback, and annotated service reconnection after credentials are loaded. |
+| Factory-AIoT WSS and topic ACLs | Provide the broker credential and verify the existing sensor topic and three project-added MQTT topics. The loopback MQTT test used TCP and did not exercise the production WSS/TLS transport. |
+| ESP32 physical acceptance | The ESP-IDF build, flash, boot, and USB handshake passed. Sensor commissioning awaits the divider and wiring verification. Relay input voltage and polarity must be verified before arming. Physical sensor accuracy, relay state and communication-loss behavior remain unverified. |
+| Browser interaction | The dashboard HTML, JS parsing, HTTP and preview endpoints were tested. Visual layout, radar controls and preview playback were not observed in an automated browser session. |
+| End-to-end latency | Bench inference and loopback MQTT acknowledgement timings are recorded above. Hosted WebRTC latency and physical sensor-to-dashboard and relay-to-indicator latency require the live services and bench hardware. |
+
+To rerun the controlled-image RTSP check, download the [scikit-image coffee fixture](https://raw.githubusercontent.com/scikit-image/scikit-image/v0.24.0/skimage/data/coffee.png) to `runtime/coffee.png` and run `python -B test_annotated_rtsp.py runtime/coffee.png` from the workspace virtual environment. It opens a temporary loopback port and does not use the webcam.
+## Final AI and streaming follow-up
+
+- The installed NanoDet ONNX file matched the setup SHA-256. OpenCV Zoo publishes 80 COCO labels for this model. SkyWatch enables bottle, cup, chair, TV, laptop, mouse, keyboard, cell phone, book, scissors, teddy bear, and toothbrush. The model has no drone class. The existing labels and detection thresholds were preserved. [OpenCV Zoo NanoDet class list](https://huggingface.co/opencv/opencv_zoo/blob/main/models/object_detection_nanodet/demo.py#L115)
+- NanoDet detected a cup on 60 of 60 repetitions of the coffee image. It returned zero enabled-class detections in the first 60 frames of the Ingenuity clip. FFmpeg decoded the entire replay, and the local dashboard served it with the prerecorded and live-detection-off labels. The standalone simulated radar advanced, paused, and resumed in a JavaScript harness with no camera or telemetry APIs.
+- The camera uses a mild software gamma lift and luma sharpening. The local JPEG preview retains 1280×720, and camera annotations use larger, higher-contrast text. In the 45-second webcam-to-local-encoder run, the last telemetry sample reported 24.0 application FPS, 24.02 encoder FPS, one-times encoding speed, zero skipped capture frames, zero writer queue drops, zero encoder duplicates or drops, and zero capture retries. The normal launcher served a decoded 1280×720 JPEG and exited cleanly. The local API reported no sensor data and relay readiness false.
+- Earlier remote logs recorded RTSP broken pipes and Cloudflare origin connection failures while webcam capture continued. The publisher now logs the disconnect reason, retries the encoder once on a live tunnel, and replaces the tunnel after a repeat failure. A mocked recovery check covered tunnel reuse, tunnel replacement, credential redaction, and terminal 401 handling. An independent loopback RTSP receiver decoded 60 annotated frames. All four existing Python regressions passed.
+- The signed-in Factory-AIoT dashboard showed the Detechtion camera card on the expected stream path and displayed “Connecting to camera...” with playback unavailable. The direct player returned HTTP 401 without credentials. The runner had no publishing password. Live widget 82 playback, remote 720p/24 stability, and the underlying cause of the earlier Cloudflare origin failures remain open.
+

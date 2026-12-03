@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Simulated Radar | SkyWatch AI</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/radar.js" defer></script>
+</head>
+<body class="radar-page">
+  <section class="card radar" aria-labelledby="radar-title">
+    <h1 id="radar-title" class="sim">SIMULATED RADAR</h1>
+    <canvas id="radar" width="400" height="400" aria-label="Simulated radar with range rings, angle markings, a sweeping beam and three demonstration markers"></canvas>
+    <div class="radar-controls">
+      <label>Range <select id="range"><option value="100">100 m</option><option value="200" selected>200 m</option><option value="400">400 m</option></select></label>
+      <button id="scan" type="button">Pause scan</button>
+    </div>
+  </section>
+</body>
+</html>

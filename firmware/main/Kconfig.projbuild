@@ -1,0 +1,20 @@
+menu "SkyWatch bench hardware"
+    config SKYWATCH_TRIGGER_GPIO
+        int "Ultrasonic trigger GPIO (-1 leaves sensor disabled)"
+        range -1 63
+        default -1
+    config SKYWATCH_ECHO_GPIO
+        int "Ultrasonic echo GPIO (-1 leaves sensor disabled)"
+        range -1 63
+        default -1
+    config SKYWATCH_RELAY_GPIO
+        int "Relay input GPIO (-1 leaves relay disabled)"
+        range -1 63
+        default -1
+    config SKYWATCH_RELAY_ACTIVE_HIGH
+        bool "Confirmed relay module is active high"
+        default n
+    config SKYWATCH_RELAY_ARM
+        bool "Enable bench indicator after verifying pin, input voltage, active level, and idle bias"
+        default n
+endmenu

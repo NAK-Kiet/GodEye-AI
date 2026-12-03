@@ -1,0 +1,519 @@
+"""Run the webcam recognition demo, a recorded benchmark, or annotated RTSP."""
+import argparse
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import json
+import math
+import os
+from pathlib import Path
+from queue import Empty, Full, Queue
+import shutil
+import statistics
+import subprocess
+import threading
+import time
+from urllib.parse import quote
+
+import cv2
+import numpy as np
+import psutil
+
+import camera
+from skywatch_config import ROOT, RUNTIME
+from stream_tools import Progress, write_bytes, write_json
+from vision import DroneDetector, DroneTracker, annotate
+
+WIDTH, HEIGHT = map(int, camera.VIDEO_SIZE.split("x"))
+TELEMETRY = RUNTIME / "vision.json"
+PREVIEW = RUNTIME / "preview.jpg"
+WORKSHOP_FPS = 24
+STARTUP_ATTEMPTS = 3
+CAMERA_FILTER = "eq=gamma=1.10"
+DETECTION_INTERVAL = .15
+
+
+def benchmark(detector, source, count):
+    image = cv2.imread(str(source)) if source.suffix.lower() in {".png", ".jpg", ".jpeg"} else None
+    capture = None if image is not None else cv2.VideoCapture(str(source))
+    durations = []
+    counts = {}
+    try:
+        for _ in range(count):
+            if capture is not None:
+                valid, image = capture.read()
+                if not valid:
+                    break
+            started = time.perf_counter()
+            objects = detector.detect(image)
+            durations.append((time.perf_counter()-started)*1000)
+            for item in objects:
+                counts[item.label] = counts.get(item.label, 0)+1
+    finally:
+        if capture is not None:
+            capture.release()
+    if not durations:
+        raise ValueError("No readable frames in benchmark source")
+    ordered = sorted(durations)
+    report = {"source": source.name, "frames": len(durations),
+              "median_ms": round(statistics.median(durations), 2),
+              "p95_ms": round(ordered[int((len(ordered)-1)*0.95)], 2),
+              "inference_fps": round(1000/statistics.mean(durations), 2),
+              "detections": counts}
+    write_json(RUNTIME / "inference-benchmark.json", report)
+    print(report)
+
+
+class Webcam:
+    def __init__(self, ffmpeg, fps):
+        self.process = subprocess.Popen([
+            ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "dshow",
+            "-rtbufsize", "8M", "-framerate", str(camera.VIDEO_FPS),
+            "-video_size", camera.VIDEO_SIZE, "-pixel_format", "yuyv422", "-i", f"video={camera.CAMERA}",
+            "-map", "0:v:0", "-an", "-filter_threads", "2",
+            "-vf", f"fps={fps},{CAMERA_FILTER}", "-c:v", "rawvideo", "-threads:v", "1",
+            "-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1",
+        ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+        self.condition = threading.Condition()
+        self.frame = None
+        self.captured_at = 0
+        self.sequence = 0
+        self.ended = False
+        self.reader = threading.Thread(target=self.read, daemon=True)
+        self.reader.start()
+
+    def read(self):
+        size = WIDTH*HEIGHT*3
+        with self.process.stdout as pipe:
+            while len(data := pipe.read(size)) == size:
+                with self.condition:
+                    self.frame = data
+                    self.captured_at = time.perf_counter()
+                    self.sequence += 1
+                    self.condition.notify()
+        with self.condition:
+            self.ended = True
+            self.condition.notify()
+
+    def next(self, previous):
+        with self.condition:
+            ready = self.condition.wait_for(
+                lambda: self.sequence > previous or self.ended, timeout=5)
+            if not ready or self.ended:
+                detail = f"FFmpeg exit {self.process.poll()}" if self.ended else "5 seconds without a frame"
+                raise RuntimeError(f"Integrated Webcam capture stopped ({detail})")
+            sequence, data, captured_at = self.sequence, self.frame, self.captured_at
+        frame = np.frombuffer(data, dtype=np.uint8).reshape(HEIGHT, WIDTH, 3)
+        return sequence, frame, captured_at
+
+    def close(self):
+        camera.stop_process(self.process)
+        self.reader.join(2)
+
+
+def start_encoder(ffmpeg, username, password, fps=WORKSHOP_FPS, benchmark_only=False,
+                  *, port=None, path=camera.STREAM_PATH, size=camera.VIDEO_SIZE):
+    port = camera.LOCAL_PORT if port is None else port
+    url = (f"rtsp://{quote(username, safe='')}:{quote(password, safe='')}"
+           f"@{camera.LOCAL_HOST}:{port}/{quote(path, safe='/')}")
+    output = ["-f", "null", "-"] if benchmark_only else ["-f", "rtsp", "-rtsp_transport", "tcp", url]
+    process = subprocess.Popen([
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
+        "-progress", "pipe:1", "-f", "rawvideo", "-pix_fmt", "bgr24",
+        "-video_size", size, "-framerate", str(fps),
+        "-use_wallclock_as_timestamps", "1", "-i", "pipe:0",
+        "-an", "-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency",
+        "-pix_fmt", "yuv420p", "-fps_mode", "passthrough",
+        "-vf", "setpts='if(isnan(PREV_OUTPTS),PTS,max(PTS,PREV_OUTPTS+1))'",
+        "-b:v", "2400k", "-maxrate", "2400k", "-bufsize", "1200k",
+        "-g", str(fps), "-keyint_min", str(fps), "-sc_threshold", "0", "-bf", "0", *output,
+    ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        env={key: value for key, value in os.environ.items() if key != "FFREPORT"})
+    progress = Progress()
+    reader = threading.Thread(target=progress.consume, args=(process,), daemon=True)
+    reader.start()
+    return process, progress, reader
+
+
+class LatestWriter:
+    def __init__(self, write_frame):
+        self.queue = Queue(maxsize=1)
+        self.stopped = threading.Event()
+        self.failed = threading.Event()
+        self.dropped = 0
+        self.write_latency_ms = deque(maxlen=900)
+        self.thread = threading.Thread(target=self.write, args=(write_frame,), daemon=True)
+        self.thread.start()
+
+    def submit(self, frame, captured_at=None):
+        item = frame, captured_at
+        try:
+            self.queue.put_nowait(item)
+        except Full:
+            try:
+                self.queue.get_nowait()
+                self.dropped += 1
+            except Empty:
+                pass
+            self.queue.put_nowait(item)
+
+    def write(self, write_frame):
+        try:
+            while not self.stopped.is_set():
+                try:
+                    frame, captured_at = self.queue.get(timeout=.2)
+                except Empty:
+                    continue
+                write_frame(memoryview(frame))
+                if captured_at is not None:
+                    self.write_latency_ms.append((time.perf_counter() - captured_at) * 1000)
+        except (OSError, ValueError):
+            self.failed.set()
+
+    def latency(self):
+        samples = sorted(self.write_latency_ms.copy())
+        if samples:
+            return {"samples": len(samples), "median": round(statistics.median(samples), 2),
+                    "p95": round(samples[math.ceil(len(samples) * .95) - 1], 2)}
+        return None
+
+
+def write_preview(frame):
+    encoded, jpeg = cv2.imencode(".jpg", np.asarray(frame), [cv2.IMWRITE_JPEG_QUALITY, 88])
+    if encoded:
+        try:
+            write_bytes(PREVIEW, jpeg.tobytes())
+        except OSError:
+            # A reader can briefly hold the previous file open on Windows.
+            pass
+
+
+def infer(detector, frame):
+    began = time.perf_counter()
+    return detector.detect(frame), (time.perf_counter()-began)*1000
+
+
+@dataclass(frozen=True)
+class PublisherState:
+    writer: LatestWriter | None = None
+    progress: Progress | None = None
+    error: str | None = None
+    last_disconnect: str | None = None
+    reconnects: int = 0
+    encoder_pid: int | None = None
+    tunnel_pid: int | None = None
+
+
+class AnnotatedPublisher:
+    def __init__(self, ffmpeg, cloudflared, username, password, fps, *,
+                 port=None, path=camera.STREAM_PATH, size=camera.VIDEO_SIZE):
+        self.ffmpeg, self.cloudflared = ffmpeg, cloudflared
+        self.username, self.password, self.fps = username, password, fps
+        self.port, self.path, self.size = port, path, size
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rtsp-tunnel")
+        self.opening = None
+        self.tunnel = self.encoder = self.writer = self.reader = self.progress = None
+        self.retry_at = 0
+        self.consecutive_failures = 0
+        self.error = None
+        self.last_disconnect = None
+        self.reconnects = 0
+        self.tunnel_failures = 0
+        self.state = PublisherState()
+        self.stopped = threading.Event()
+        self.manager = threading.Thread(target=self.manage, name="rtsp-publisher", daemon=True)
+        self.manager.start()
+
+    def manage(self):
+        while not self.stopped.is_set():
+            self.update(time.monotonic())
+            self.state = PublisherState(
+                self.writer, self.progress, self.error, self.last_disconnect, self.reconnects,
+                self.encoder.pid if self.encoder else None, self.tunnel.pid if self.tunnel else None,
+            )
+            self.stopped.wait(.05)
+
+    def stop_encoder(self):
+        if self.encoder is not None:
+            self.state = PublisherState(
+                error=self.error, last_disconnect=self.last_disconnect, reconnects=self.reconnects,
+                tunnel_pid=self.tunnel.pid if self.tunnel else None,
+            )
+            self.writer.stopped.set()
+            camera.stop_process(self.encoder)
+            self.writer.thread.join(2)
+            try:
+                self.encoder.stdin.close()
+            except OSError:
+                pass
+            self.reader.join(2)
+            self.encoder = self.writer = self.reader = self.progress = None
+
+    def update(self, now):
+        if self.error or now < self.retry_at:
+            return
+        try:
+            if self.encoder is not None:
+                tunnel_exit = self.tunnel.poll()
+                encoder_exit = self.encoder.poll()
+                if tunnel_exit is not None:
+                    raise RuntimeError(f"Cloudflare tunnel exited ({tunnel_exit})")
+                if encoder_exit is not None:
+                    raise RuntimeError(f"RTSP encoder exited ({encoder_exit})")
+                if self.writer.failed.is_set():
+                    raise RuntimeError("RTSP encoder input pipe closed")
+                if now - self.progress.last_frame_at > camera.FRAME_TIMEOUT:
+                    raise RuntimeError("RTSP encoder stopped reporting frame progress")
+                if self.progress.first_frame_at is not None:
+                    if now - self.progress.first_frame_at >= camera.FRAME_TIMEOUT:
+                        self.tunnel_failures = 0
+                        self.consecutive_failures = 0
+                return
+            if self.opening is not None:
+                if not self.opening.done():
+                    return
+                opening, self.opening = self.opening, None
+                self.tunnel = opening.result()
+            if self.tunnel is None or self.tunnel.poll() is not None:
+                self.opening = self.worker.submit(camera.start_tunnel, self.cloudflared, self.port)
+                return
+            self.encoder, self.progress, self.reader = start_encoder(
+                self.ffmpeg, self.username, self.password, self.fps,
+                port=self.port, path=self.path, size=self.size)
+            self.writer = LatestWriter(self.encoder.stdin.write)
+        except (OSError, RuntimeError) as error:
+            progress = self.progress
+            self.stop_encoder()
+            self.last_disconnect = str(error)
+            if progress and progress.last_error:
+                self.last_disconnect += f": {progress.last_error}"
+            if progress and progress.unauthorized:
+                self.error = "Factory-AIoT rejected RTSP publishing (401 Unauthorized)"
+            else:
+                self.reconnects += 1
+                delay = min(30, camera.RETRY_DELAY * (2 ** min(self.consecutive_failures, 4)))
+                self.consecutive_failures += 1
+                self.retry_at = time.monotonic() + delay
+            self.tunnel_failures += 1
+            if (self.error or self.tunnel is None or self.tunnel.poll() is not None
+                    or self.tunnel_failures >= 2):
+                camera.stop_process(self.tunnel)
+                self.tunnel = None
+                self.tunnel_failures = 0
+            camera.log("RTSP", self.error or f"{self.last_disconnect}. Retrying.")
+
+    def close(self):
+        self.stopped.set()
+        self.manager.join()
+        self.stop_encoder()
+        self.worker.shutdown(cancel_futures=True)
+        if self.opening is not None and not self.opening.cancelled() and self.opening.exception() is None:
+            camera.stop_process(self.opening.result())
+        camera.stop_process(self.tunnel)
+
+
+def run(detector, publish, seconds, fps_target=WORKSHOP_FPS, benchmark_only=False):
+    ffmpeg, cloudflared = shutil.which("ffmpeg"), shutil.which("cloudflared")
+    username = os.environ.get("SKYWATCH_RTSP_USERNAME", "Kaine")
+    password = os.environ.pop("SKYWATCH_RTSP_PASSWORD", "")
+    if not ffmpeg or (publish and not all((cloudflared, username, password))):
+        raise SystemExit("FFmpeg is required. RTSP also requires cloudflared and SKYWATCH_RTSP_PASSWORD.")
+    deadline = time.monotonic()+seconds if seconds else float("inf")
+    started = time.monotonic()
+    retries = 0
+    publisher = AnnotatedPublisher(ffmpeg, cloudflared, username, password, fps_target) if publish else None
+    camera_ready = False
+    healthy = False
+    camera.log("CAMERA", f"Opening {camera.CAMERA} at {camera.VIDEO_SIZE}, output {fps_target} FPS")
+    pool = (ThreadPoolExecutor(max_workers=1, thread_name_prefix="recognition")
+            if detector is not None else None)
+    report_path = RUNTIME / f"camera-720p-{fps_target}.json" if benchmark_only else TELEMETRY
+    preview_writer = None if benchmark_only else LatestWriter(write_preview)
+    resource_samples = []
+    previous_cpu = {}
+    previous_cpu_at = None
+    try:
+        while time.monotonic() < deadline:
+            webcam = encoder = reader = guard = writer = pending = None
+            stop_guard = threading.Event()
+            try:
+                webcam = Webcam(ffmpeg, fps_target)
+                if benchmark_only:
+                    encoder, progress, reader = start_encoder(ffmpeg, username, password, fps_target, benchmark_only)
+                    writer = LatestWriter(encoder.stdin.write)
+
+                    def watch():
+                        while not stop_guard.wait(0.5):
+                            if (time.monotonic() >= deadline or
+                                    time.monotonic()-progress.last_frame_at > camera.FRAME_TIMEOUT):
+                                camera.stop_process(encoder)
+                                return
+
+                    guard = threading.Thread(target=watch, daemon=True)
+                    guard.start()
+                sequence = skipped = 0
+                frames = deque()
+                detections = []
+                tracker = DroneTracker()
+                inference_ms = None
+                detect_at = report_at = preview_at = 0
+                while time.monotonic() < deadline:
+                    current, frame, captured_at = webcam.next(sequence)
+                    skipped += current-sequence-1
+                    sequence = current
+                    now = time.monotonic()
+                    if not camera_ready:
+                        camera_ready = True
+                        camera.log("CAMERA", "Received the first complete webcam frame")
+                    state = publisher.state if publisher else PublisherState()
+                    frames.append(now)
+                    while now-frames[0] > 2:
+                        frames.popleft()
+                    elapsed = now - frames[0]
+                    fps = (len(frames)-1)/elapsed if elapsed > 0 else 0
+                    if pending and pending.done():
+                        try:
+                            detections, inference_ms = pending.result()
+                        except (cv2.error, RuntimeError, ValueError):
+                            camera.log("WARNING", "Drone inference failed; continuing video without labels")
+                            detections = []
+                            inference_ms = None
+                            detect_at = now + 2
+                        pending = None
+                    if pool is not None and pending is None and now >= detect_at:
+                        pending = pool.submit(infer, detector, frame)
+                        detect_at = now+DETECTION_INTERVAL
+                    visible = tracker.update(frame, detections, now) if detector is not None else []
+                    if encoder is not None and (encoder.poll() is not None or writer.failed.is_set()):
+                        raise RuntimeError("Annotated encoder stopped")
+                    on_air = bool(state.progress and state.progress.first_frame_at is not None)
+                    if on_air:
+                        mode = "SENDING"
+                    elif publisher and not state.error:
+                        mode = "RECONNECTING" if state.reconnects else "CONNECTING"
+                    else:
+                        mode = "LOCAL"
+                    annotated = annotate(frame.copy(), visible, fps, mode,
+                                         inference_ms is not None if pool is not None else None)
+                    encoder_writer = writer or state.writer
+                    if encoder_writer is not None:
+                        encoder_writer.submit(annotated, captured_at)
+                    if preview_writer is not None and now >= preview_at:
+                        preview_writer.submit(annotated)
+                        preview_at = now+.125
+                    if now >= report_at:
+                        healthy = not publish or on_air
+                        if benchmark_only:
+                            processes = [psutil.Process(), psutil.Process(webcam.process.pid), psutil.Process(encoder.pid)]
+                            counters = {}
+                            rss = 0
+                            for process in processes:
+                                try:
+                                    cpu = process.cpu_times()
+                                    counters[process.pid] = cpu.user + cpu.system
+                                    rss += process.memory_info().rss
+                                except psutil.Error:
+                                    continue
+                            if previous_cpu_at is not None:
+                                cpu = 100*sum(value-previous_cpu[pid] for pid, value in counters.items()
+                                              if pid in previous_cpu)/(now-previous_cpu_at)
+                                resource_samples.append([round(cpu, 2), round(rss/1048576, 2)])
+                            previous_cpu, previous_cpu_at = counters, now
+                        write_json(report_path, {
+                            "updated": datetime.now(timezone.utc).timestamp(),
+                            "status": "publishing" if publish and healthy else
+                                      "publish failed" if state.error else
+                                      "connecting" if publish else "local recognition",
+                            "publish_error": state.error,
+                            "rtsp_reconnects": state.reconnects,
+                            "rtsp_last_disconnect": state.last_disconnect,
+                            "fps": round(fps, 2), "inference_ms": round(inference_ms, 2) if inference_ms is not None else None,
+                            "dropped_input_frames": skipped, "retries": retries,
+                            "capture_frames": sequence,
+                            "recognition_enabled": detector is not None,
+                            "encoder_queue_drops": encoder_writer.dropped if encoder_writer else 0,
+                            "capture_to_encoder_input_ms": encoder_writer.latency() if encoder_writer else None,
+                            "uptime_seconds": round(now-started),
+                            "detections": [item.label for item in visible],
+                            "drone": tracker.state(now) if detector is not None else
+                                     {"visible": False, "confidence": None, "tracking": False},
+                            "encoder": (state.progress.fields if state.progress
+                                        else progress.fields if encoder is not None else {}),
+                            "resources": resource_samples,
+                            "encoder_pid": state.encoder_pid,
+                            "tunnel_pid": state.tunnel_pid,
+                        })
+                        report_at = now+1
+            except (OSError, RuntimeError) as error:
+                if time.monotonic() < deadline:
+                    camera.log("WARNING", f"Recognition pipeline interrupted: {error}")
+                    retries += 1
+            finally:
+                stop_guard.set()
+                if guard is not None:
+                    guard.join(6)
+                if webcam is not None:
+                    webcam.close()
+                if encoder is not None:
+                    writer.stopped.set()
+                    camera.stop_process(encoder)
+                    writer.thread.join(2)
+                    try:
+                        encoder.stdin.close()
+                    except OSError:
+                        pass
+                    reader.join(2)
+            if not camera_ready and retries >= STARTUP_ATTEMPTS:
+                raise RuntimeError("Integrated Webcam startup retries exhausted")
+            if time.monotonic() < deadline:
+                time.sleep(min(camera.RETRY_DELAY, deadline-time.monotonic()))
+    except KeyboardInterrupt:
+        camera.log("INFO", "Shutdown requested")
+    finally:
+        if pool is not None:
+            pool.shutdown(cancel_futures=True)
+        if publisher:
+            publisher.close()
+        if preview_writer is not None:
+            preview_writer.stopped.set()
+            preview_writer.thread.join()
+            PREVIEW.unlink(missing_ok=True)
+        try:
+            last = json.loads(report_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            last = {}
+        last.update(status="stopped", updated=datetime.now(timezone.utc).timestamp(), retries=retries)
+        write_json(report_path, last)
+    return 0 if healthy else 1
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", type=Path, default=ROOT / "models" / "drone-yolo11n-480.onnx")
+    parser.add_argument("--benchmark", type=Path, help="Controlled image or video on disk")
+    parser.add_argument("--frames", type=int, default=60)
+    parser.add_argument("--publish", action="store_true")
+    parser.add_argument("--webcam-only", action="store_true", help="Skip drone detection and show the live webcam HUD")
+    parser.add_argument("--fps", type=int, choices=(20, 24, 30), default=WORKSHOP_FPS)
+    parser.add_argument("--profile-benchmark", action="store_true", help="Encode live webcam frames to a local null output")
+    parser.add_argument("--seconds", type=float, default=0, help="Stop after this duration")
+    args = parser.parse_args()
+    if args.seconds < 0 or args.frames < 1 or (args.benchmark and args.publish):
+        parser.error("Use positive limits and choose either benchmark or publishing")
+    if args.profile_benchmark and (args.benchmark or args.publish or args.seconds <= 0):
+        parser.error("A profile benchmark needs a positive duration and a local webcam")
+    cv2.setNumThreads(8)
+    model = DroneDetector(args.model) if args.benchmark or not args.webcam_only else None
+    if args.benchmark:
+        benchmark(model, args.benchmark, args.frames)
+    else:
+        from process_guard import exclusive_file
+
+        try:
+            with exclusive_file(RUNTIME / "webcam.lock", "Integrated Webcam recognition"):
+                if not args.publish and camera.port_is_open():
+                    raise RuntimeError(f"Port {camera.LOCAL_PORT} is active. Stop the existing publisher before starting recognition.")
+                raise SystemExit(run(model, args.publish, args.seconds, args.fps, args.profile_benchmark))
+        except RuntimeError as error:
+            raise SystemExit(str(error)) from None
