@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
 
 
@@ -30,8 +31,13 @@ def main() -> None:
         'plots': False,
         'verbose': True,
     }
-    if args.imgsz:
-        options['imgsz'] = args.imgsz
+    imgsz = args.imgsz
+    if not imgsz:
+        match = re.search(r'(\d{3})', args.model.stem)
+        if match:
+            imgsz = int(match.group(1))
+    if imgsz:
+        options['imgsz'] = imgsz
 
     metrics = YOLO(str(args.model)).val(**options)
     values = {key: float(value) for key, value in metrics.results_dict.items()}

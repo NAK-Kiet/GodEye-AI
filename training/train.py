@@ -23,8 +23,10 @@ def main() -> None:
     parser.add_argument('--epochs', type=int, default=30)
     parser.add_argument('--batch', type=int, default=8)
     parser.add_argument('--device', default='0')
-    parser.add_argument('--workers', type=int, default=8)
+    parser.add_argument('--workers', type=int, default=4)
     parser.add_argument('--patience', type=int, default=10)
+    parser.add_argument('--lr0', type=float, default=0.01)
+    parser.add_argument('--seed', type=int, default=0)
     parser.add_argument('--project', type=Path, default=here / 'runs')
     parser.add_argument('--name', default='drone-finetune')
     parser.add_argument('--export', action='store_true')
@@ -42,6 +44,8 @@ def main() -> None:
         device=args.device,
         workers=args.workers,
         patience=args.patience,
+        lr0=args.lr0,
+        seed=args.seed,
         project=str(args.project),
         name=args.name,
         exist_ok=True,
