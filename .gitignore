@@ -34,3 +34,13 @@ __pycache__/
 *.bin
 Thumbs.db
 .DS_Store
+
+# Training datasets, runs, and local weights
+/training/data/
+/training/data_download/
+/training/data_meta/
+/training/clips/
+/training/runs/
+/training/logs/
+/training/models/
+*.pt

@@ -23,7 +23,7 @@ import psutil
 import camera
 from skywatch_config import ROOT, RUNTIME
 from stream_tools import Progress, write_bytes, write_json
-from vision import DroneDetector, DroneTracker, annotate
+from vision import DroneDetector, DroneTracker, MotionDetector, annotate
 
 WIDTH, HEIGHT = map(int, camera.VIDEO_SIZE.split("x"))
 TELEMETRY = RUNTIME / "vision.json"
@@ -31,7 +31,62 @@ PREVIEW = RUNTIME / "preview.jpg"
 WORKSHOP_FPS = 24
 STARTUP_ATTEMPTS = 3
 CAMERA_FILTER = "eq=gamma=1.10"
-DETECTION_INTERVAL = .15
+DETECTION_INTERVAL = max(.05, float(os.environ.get("SKYWATCH_DETECTION_INTERVAL", ".10")))
+DIAGNOSTICS = RUNTIME / "diag"
+DIAGNOSTIC_FRAMES = 60
+DIAGNOSTIC_INTERVAL = .5
+DIAGNOSTIC_DETECTIONS = 40
+
+
+class Diagnostics:
+    """Keep clean frames and detection events so accuracy can be reviewed offline."""
+
+    def __init__(self):
+        self.directory = DIAGNOSTICS
+        self.directory.mkdir(exist_ok=True)
+        self.index = 0
+        self.last_snapshot = 0.0
+        self.last_detection = 0.0
+        self.was_visible = False
+
+    def _event(self, kind, now, fields):
+        path = self.directory / "events.jsonl"
+        if path.exists() and path.stat().st_size > 1_000_000:
+            path.replace(self.directory / "events.1.jsonl")
+        record = {"updated": datetime.now(timezone.utc).timestamp(), "at": round(now, 3),
+                  "kind": kind, **fields}
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record)+"\n")
+
+    def snapshot(self, frame, now, visible, detections, inference_ms, tracker):
+        if now-self.last_snapshot < DIAGNOSTIC_INTERVAL:
+            return
+        self.last_snapshot = now
+        path = self.directory / f"raw-{self.index % DIAGNOSTIC_FRAMES:02d}.jpg"
+        cv2.imwrite(str(path), frame)
+        self.index += 1
+        state = tracker.state(now)
+        (self.directory / "state.json").write_text(json.dumps({
+            "updated": datetime.now(timezone.utc).timestamp(),
+            "inference_ms": round(inference_ms, 2) if inference_ms is not None else None,
+            "detections": [{"box": list(item.box), "confidence": round(item.confidence, 4)}
+                           for item in detections],
+            "tracker": state,
+        }), encoding="utf-8")
+        if bool(visible) != self.was_visible:
+            self._event("track_start" if visible else "track_end", now, {"tracker": state})
+            self.was_visible = bool(visible)
+        if detections and now-self.last_detection >= 1:
+            self.last_detection = now
+            stamp = int(datetime.now(timezone.utc).timestamp()*1000)
+            cv2.imwrite(str(self.directory / f"detect-{stamp}.jpg"), frame)
+            saved = sorted(self.directory.glob("detect-*.jpg"))
+            for old in saved[:-DIAGNOSTIC_DETECTIONS]:
+                old.unlink(missing_ok=True)
+            self._event("model_detections", now, {
+                "detections": [{"box": list(item.box), "confidence": round(item.confidence, 4)}
+                               for item in detections],
+            })
 
 
 def benchmark(detector, source, count):
@@ -355,7 +410,15 @@ def run(detector, publish, seconds, fps_target=WORKSHOP_FPS, benchmark_only=Fals
                 sequence = skipped = 0
                 frames = deque()
                 detections = []
+                fresh_detections = []
                 tracker = DroneTracker()
+                motion_detector = MotionDetector()
+                diagnostics = None
+                if detector is not None and not benchmark_only:
+                    try:
+                        diagnostics = Diagnostics()
+                    except OSError:
+                        camera.log("WARNING", "Could not initialize optional diagnostics")
                 inference_ms = None
                 detect_at = report_at = preview_at = 0
                 while time.monotonic() < deadline:
@@ -380,11 +443,25 @@ def run(detector, publish, seconds, fps_target=WORKSHOP_FPS, benchmark_only=Fals
                             detections = []
                             inference_ms = None
                             detect_at = now + 2
+                        fresh_detections = detections
                         pending = None
                     if pool is not None and pending is None and now >= detect_at:
                         pending = pool.submit(infer, detector, frame)
                         detect_at = now+DETECTION_INTERVAL
-                    visible = tracker.update(frame, detections, now) if detector is not None else []
+                    motion_detections = (motion_detector.update(frame)
+                                         if detector is not None else [])
+                    found = fresh_detections+motion_detections
+                    visible = tracker.update(frame, found, now) if detector is not None else []
+                    track_state = (tracker.state(now) if detector is not None
+                                   else {"visible": False, "confidence": None,
+                                         "tracking": False, "locked": False})
+                    if diagnostics is not None:
+                        try:
+                            diagnostics.snapshot(frame, now, visible, found, inference_ms, tracker)
+                        except (OSError, cv2.error):
+                            diagnostics = None
+                            camera.log("WARNING", "Optional diagnostics stopped after a snapshot error")
+                    fresh_detections = []
                     if encoder is not None and (encoder.poll() is not None or writer.failed.is_set()):
                         raise RuntimeError("Annotated encoder stopped")
                     on_air = bool(state.progress and state.progress.first_frame_at is not None)
@@ -395,7 +472,8 @@ def run(detector, publish, seconds, fps_target=WORKSHOP_FPS, benchmark_only=Fals
                     else:
                         mode = "LOCAL"
                     annotated = annotate(frame.copy(), visible, fps, mode,
-                                         inference_ms is not None if pool is not None else None)
+                                         inference_ms is not None if pool is not None else None,
+                                         locked=track_state.get("locked", False))
                     encoder_writer = writer or state.writer
                     if encoder_writer is not None:
                         encoder_writer.submit(annotated, captured_at)
@@ -436,8 +514,7 @@ def run(detector, publish, seconds, fps_target=WORKSHOP_FPS, benchmark_only=Fals
                             "capture_to_encoder_input_ms": encoder_writer.latency() if encoder_writer else None,
                             "uptime_seconds": round(now-started),
                             "detections": [item.label for item in visible],
-                            "drone": tracker.state(now) if detector is not None else
-                                     {"visible": False, "confidence": None, "tracking": False},
+                            "drone": track_state,
                             "encoder": (state.progress.fields if state.progress
                                         else progress.fields if encoder is not None else {}),
                             "resources": resource_samples,

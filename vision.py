@@ -1,18 +1,51 @@
 """Drone-only YOLO inference, tracking, and the SkyWatch camera HUD."""
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timezone
+import os
 
 import cv2
 import numpy as np
 
 
 MODEL_SIZE = 480
-CONFIDENCE_THRESHOLD = 0.35
+CONFIDENCE_THRESHOLD = max(0.0, float(os.environ.get("SKYWATCH_DETECTION_THRESHOLD", "0.15")))
+DETECTION_FLOOR = max(0.0, float(os.environ.get("SKYWATCH_DETECTION_FLOOR", "0.10")))
 NMS_THRESHOLD = 0.50
+FUSE_IOU = 0.25
 MIN_BOX_PIXELS = 6
 BOX_PADDING = 0.03
-TRACK_MAX_AGE = 0.80
-TRACK_SMOOTHING = 0.68
+BOX_GROW = max(1.0, float(os.environ.get("SKYWATCH_BOX_GROW", "1.30")))
+START_CONFIDENCE = max(0.0, float(os.environ.get("SKYWATCH_START_CONFIDENCE", "0.20")))
+STATIC_CONFIDENCE = max(0.0, float(os.environ.get("SKYWATCH_STATIC_CONFIDENCE", "0.60")))
+CONFIRM_HITS = max(1, int(os.environ.get("SKYWATCH_CONFIRM_HITS", "2")))
+MOTION_DIFF = max(1, int(os.environ.get("SKYWATCH_MOTION_DIFF", "18")))
+MOTION_MIN = max(0.0, float(os.environ.get("SKYWATCH_MOTION_MIN", "0.0015")))
+CANDIDATE_MAX_AGE = max(.05, float(os.environ.get("SKYWATCH_CANDIDATE_MAX_AGE", "0.80")))
+CANDIDATE_REACH = max(1.0, float(os.environ.get("SKYWATCH_CANDIDATE_REACH", "2.0")))
+ASSOCIATION_REACH = max(1.0, float(os.environ.get("SKYWATCH_ASSOCIATION_REACH", "2.2")))
+DETECTION_POSITION_GAIN = 0.45
+DETECTION_SIZE_GAIN = 0.35
+VELOCITY_GAIN = 0.18
+TRACK_MAX_AGE = max(.20, float(os.environ.get("SKYWATCH_TRACK_MAX_AGE", "1.50")))
+LOCK_MAX_AGE = max(TRACK_MAX_AGE, float(os.environ.get("SKYWATCH_LOCK_MAX_AGE", "30.0")))
+LOCK_REACQUIRE_AFTER = max(0.0, float(os.environ.get("SKYWATCH_LOCK_REACQUIRE_AFTER", "0.75")))
+LOCK_CONFIDENCE = max(0.0, float(os.environ.get("SKYWATCH_LOCK_CONFIDENCE", "0.20")))
+LOCK_FLOW_MAX_AGE = max(0.0, float(os.environ.get("SKYWATCH_LOCK_FLOW_MAX_AGE", "2.5")))
+LOCK_REACQUIRE_REACH = max(1.0, float(os.environ.get("SKYWATCH_LOCK_REACQUIRE_REACH", "3.0")))
+LOCK_SIZE_RATIO = min(1.0, max(0.0, float(os.environ.get("SKYWATCH_LOCK_SIZE_RATIO", "0.30"))))
+LOCK_SIZE_MAX_RATIO = max(1.0, float(os.environ.get("SKYWATCH_LOCK_SIZE_MAX_RATIO", "3.0")))
+MIN_TRACK_PIXELS = max(MIN_BOX_PIXELS, int(os.environ.get("SKYWATCH_MIN_TRACK_PIXELS", "12")))
+MOTION_CONFIRM_HITS = max(2, int(os.environ.get("SKYWATCH_MOTION_CONFIRM_HITS", "3")))
+MOTION_ENABLED = os.environ.get("SKYWATCH_MOTION_DETECTOR", "1") not in {"0", "false", "False", "no"}
+MOTION_WIDTH, MOTION_HEIGHT = 320, 180
+MOTION_AREA_MIN = max(1, int(os.environ.get("SKYWATCH_MOTION_AREA_MIN", "70")))
+MOTION_AREA_MAX = max(MOTION_AREA_MIN, int(os.environ.get("SKYWATCH_MOTION_AREA_MAX", "7000")))
+MOTION_VAR = max(1, int(os.environ.get("SKYWATCH_MOTION_VAR", "24")))
+MOTION_HISTORY = max(10, int(os.environ.get("SKYWATCH_MOTION_HISTORY", "120")))
+MOTION_CONFIDENCE = max(0.0, float(os.environ.get("SKYWATCH_MOTION_CONFIDENCE", "0.34")))
+MOTION_WARMUP = max(1, int(os.environ.get("SKYWATCH_MOTION_WARMUP", "8")))
+MOTION_ASPECT_MIN = max(.05, float(os.environ.get("SKYWATCH_MOTION_ASPECT_MIN", ".20")))
+MOTION_ASPECT_MAX = max(MOTION_ASPECT_MIN, float(os.environ.get("SKYWATCH_MOTION_ASPECT_MAX", "5.0")))
 HUD_HEIGHT = 64
 GREEN = (70, 220, 90)
 LABEL = "DRONE"
@@ -23,6 +56,111 @@ class Detection:
     box: tuple[int, int, int, int]
     label: str
     confidence: float
+    source: str = "model"
+
+
+def _iou(first, second):
+    ax1, ay1, aw, ah = first
+    bx1, by1, bw, bh = second
+    ax2, ay2, bx2, by2 = ax1+aw, ay1+ah, bx1+bw, by1+bh
+    overlap = max(0.0, min(ax2, bx2)-max(ax1, bx1))*max(0.0, min(ay2, by2)-max(ay1, by1))
+    union = aw*ah+bw*bh-overlap
+    return overlap/union if union else 0.0
+
+
+def _overlap_smaller(first, second):
+    ax1, ay1, aw, ah = first
+    bx1, by1, bw, bh = second
+    overlap = (max(0.0, min(ax1+aw, bx1+bw)-max(ax1, bx1))
+               * max(0.0, min(ay1+ah, by1+bh)-max(ay1, by1)))
+    smaller = min(aw*ah, bw*bh)
+    return overlap/smaller if smaller else 0.0
+
+
+def _inside(inner, outer):
+    center_x = inner[0]+inner[2]/2
+    center_y = inner[1]+inner[3]/2
+    return (outer[0] <= center_x <= outer[0]+outer[2]
+            and outer[1] <= center_y <= outer[1]+outer[3])
+
+
+def _union(first, second):
+    left = min(first[0], second[0])
+    top = min(first[1], second[1])
+    right = max(first[0]+first[2], second[0]+second[2])
+    bottom = max(first[1]+first[3], second[1]+second[3])
+    return left, top, right-left, bottom-top
+
+
+def fuse_boxes(candidates, iou_threshold=FUSE_IOU):
+    """Merge overlapping or contained partial detections into one full box."""
+    groups = []
+    for box, score in sorted(candidates, key=lambda item: item[1], reverse=True):
+        for group in groups:
+            current = group["box"]
+            if (_iou(box, current) >= iou_threshold or _overlap_smaller(box, current) >= .35
+                    or _inside(box, current) or _inside(current, box)):
+                group["box"] = _union(current, box)
+                group["score"] = max(group["score"], score)
+                break
+        else:
+            groups.append({"box": tuple(box), "score": score})
+    return [(group["box"], group["score"]) for group in groups]
+
+
+def grow_box(box, scale=BOX_GROW, width=None, height=None):
+    x, y, box_width, box_height = box
+    grown_width, grown_height = box_width*scale, box_height*scale
+    left = x+box_width/2-grown_width/2
+    top = y+box_height/2-grown_height/2
+    if width is not None:
+        left = max(0.0, min(float(width-1), left))
+        grown_width = min(float(width)-left, grown_width)
+    if height is not None:
+        top = max(0.0, min(float(height-1), top))
+        grown_height = min(float(height)-top, grown_height)
+    return left, top, grown_width, grown_height
+
+
+class MotionDetector:
+    """Find moving blobs as fallback DRONE candidates when the model misses."""
+
+    def __init__(self, width=MOTION_WIDTH, height=MOTION_HEIGHT):
+        self.width, self.height = width, height
+        self.background = cv2.createBackgroundSubtractorMOG2(
+            history=MOTION_HISTORY, varThreshold=MOTION_VAR, detectShadows=False)
+        self.frames = 0
+
+    def update(self, frame):
+        if not MOTION_ENABLED:
+            return []
+        small = cv2.resize(frame, (self.width, self.height), interpolation=cv2.INTER_AREA)
+        gray = cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), (5, 5), 0)
+        mask = self.background.apply(gray)
+        self.frames += 1
+        if self.frames <= MOTION_WARMUP:
+            return []
+        mask = cv2.medianBlur(mask, 5)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        mask = cv2.dilate(mask, np.ones((5, 5), np.uint8), iterations=2)
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        scale_x, scale_y = frame.shape[1]/self.width, frame.shape[0]/self.height
+        detections = []
+        for contour in sorted(contours, key=cv2.contourArea, reverse=True)[:2]:
+            area = cv2.contourArea(contour)
+            if area < MOTION_AREA_MIN or area > MOTION_AREA_MAX:
+                continue
+            x, y, width, height = cv2.boundingRect(contour)
+            aspect = width/max(height, 1)
+            if aspect < MOTION_ASPECT_MIN or aspect > MOTION_ASPECT_MAX:
+                continue
+            box = grow_box((x*scale_x, y*scale_y, width*scale_x, height*scale_y),
+                           BOX_GROW, frame.shape[1], frame.shape[0])
+            box = tuple(int(round(value)) for value in box)
+            if box[2] < 12 or box[3] < 12:
+                continue
+            detections.append(Detection(box, LABEL, MOTION_CONFIDENCE, "motion"))
+        return detections
 
 
 def letterbox(frame, size):
@@ -75,8 +213,8 @@ class DroneDetector:
         self.net.setInput(cv2.dnn.blobFromImage(square, 1/255.0, (self.size, self.size),
                                                 swapRB=True, crop=False))
         output = self.net.forward(self.output_names)[0]
-        candidates = decode(output)
-        boxes, scores = [], []
+        candidates = decode(output, DETECTION_FLOOR)
+        mapped = []
         for (x1, y1, x2, y2), score, _ in candidates:
             x1 = float(np.clip((x1-left)/scale, 0, width-1))
             y1 = float(np.clip((y1-top)/scale, 0, height-1))
@@ -86,17 +224,26 @@ class DroneDetector:
             if box_width < MIN_BOX_PIXELS or box_height < MIN_BOX_PIXELS:
                 continue
             pad_x, pad_y = box_width*BOX_PADDING, box_height*BOX_PADDING
-            box = [int(max(0, x1-pad_x)), int(max(0, y1-pad_y)),
-                   int(min(width-1, x2+pad_x))-int(max(0, x1-pad_x)),
-                   int(min(height-1, y2+pad_y))-int(max(0, y1-pad_y))]
-            boxes.append(box)
-            scores.append(score)
-        if not boxes:
+            mapped.append(([
+                int(max(0, x1-pad_x)), int(max(0, y1-pad_y)),
+                int(min(width-1, x2+pad_x))-int(max(0, x1-pad_x)),
+                int(min(height-1, y2+pad_y))-int(max(0, y1-pad_y)),
+            ], score))
+        fused = [item for item in fuse_boxes(mapped) if item[1] >= CONFIDENCE_THRESHOLD]
+        if not fused:
             return []
-        indices = cv2.dnn.NMSBoxes(boxes, scores, CONFIDENCE_THRESHOLD, NMS_THRESHOLD)
+        indices = cv2.dnn.NMSBoxes([list(box) for box, _ in fused],
+                                   [score for _, score in fused],
+                                   CONFIDENCE_THRESHOLD, NMS_THRESHOLD)
         indices = np.asarray(indices).reshape(-1) if len(indices) else ()
-        return sorted((Detection(tuple(boxes[index]), LABEL, float(scores[index]))
-                       for index in indices), key=lambda item: item.confidence, reverse=True)[:20]
+        detections = []
+        for index in indices:
+            box, score = fused[index]
+            grown = grow_box(box, BOX_GROW, width, height)
+            detections.append(Detection(
+                (round(grown[0]), round(grown[1]), round(grown[2]), round(grown[3])),
+                LABEL, float(score)))
+        return sorted(detections, key=lambda item: item.confidence, reverse=True)[:20]
 
 
 @dataclass
@@ -108,11 +255,109 @@ class Track:
 
 
 class DroneTracker:
-    def __init__(self, max_age=TRACK_MAX_AGE):
+    def __init__(self, max_age=TRACK_MAX_AGE, confirm_hits=CONFIRM_HITS,
+                 start_confidence=START_CONFIDENCE, static_confidence=STATIC_CONFIDENCE,
+                 motion_min=MOTION_MIN, motion_diff=MOTION_DIFF,
+                 association_reach=ASSOCIATION_REACH, lock_max_age=LOCK_MAX_AGE,
+                 lock_reacquire_after=LOCK_REACQUIRE_AFTER, lock_confidence=LOCK_CONFIDENCE,
+                 lock_flow_max_age=LOCK_FLOW_MAX_AGE,
+                 lock_reacquire_reach=LOCK_REACQUIRE_REACH, lock_size_ratio=LOCK_SIZE_RATIO,
+                 lock_size_max_ratio=LOCK_SIZE_MAX_RATIO, min_track_pixels=MIN_TRACK_PIXELS,
+                 motion_confirm_hits=MOTION_CONFIRM_HITS):
         self.max_age = max_age
+        self.lock_max_age = max(max_age, lock_max_age)
+        self.lock_reacquire_after = max(0.0, lock_reacquire_after)
+        self.lock_confidence = max(0.0, lock_confidence)
+        self.lock_flow_max_age = max(self.lock_reacquire_after, lock_flow_max_age)
+        self.lock_reacquire_reach = max(1.0, lock_reacquire_reach)
+        self.lock_size_ratio = min(1.0, max(0.0, lock_size_ratio))
+        self.lock_size_max_ratio = max(1.0, lock_size_max_ratio)
+        self.min_track_pixels = max(MIN_BOX_PIXELS, min_track_pixels)
+        self.motion_confirm_hits = max(2, motion_confirm_hits)
+        self.confirm_hits = max(1, confirm_hits)
+        self.start_confidence = start_confidence
+        self.static_confidence = static_confidence
+        self.motion_min = max(0.0, motion_min)
+        self.motion_diff = max(1, motion_diff)
+        self.association_reach = max(1.0, association_reach)
+        self.locked = False
         self.track = None
+        self.position = None
+        self.confirmed_size = None
+        self.velocity = np.zeros(4, dtype=np.float64)
         self.previous_gray = None
         self.points = None
+        self.last_at = None
+        self._clear_candidate()
+
+    def _clear_candidate(self):
+        self.candidate_box = None
+        self.candidate_confidence = 0.0
+        self.candidate_hits = 0
+        self.candidate_motion = 0
+        self.candidate_at = 0.0
+
+    def _motion(self, current, box):
+        if self.previous_gray is None or current.shape != self.previous_gray.shape:
+            return 1.0
+        x, y, width, height = box
+        margin_x, margin_y = width*.4, height*.4
+        x0 = int(max(0, x-margin_x))
+        y0 = int(max(0, y-margin_y))
+        x1 = int(min(current.shape[1], x+width+margin_x))
+        y1 = int(min(current.shape[0], y+height+margin_y))
+        if x1 <= x0 or y1 <= y0:
+            return 0.0
+        difference = cv2.absdiff(current[y0:y1, x0:x1], self.previous_gray[y0:y1, x0:x1])
+        return float(np.count_nonzero(difference > self.motion_diff))/difference.size
+
+    @staticmethod
+    def _near(first, second):
+        if _iou(first, second) >= .10:
+            return True
+        first_x, first_y = first[0]+first[2]/2, first[1]+first[3]/2
+        second_x, second_y = second[0]+second[2]/2, second[1]+second[3]/2
+        reach = CANDIDATE_REACH*max(first[2], first[3], second[2], second[3])
+        return (first_x-second_x)**2+(first_y-second_y)**2 <= reach*reach
+
+    @staticmethod
+    def _to_center(box):
+        x, y, width, height = box
+        return np.array([x+width/2, y+height/2, width, height], dtype=np.float64)
+
+    @staticmethod
+    def _to_box(state):
+        center_x, center_y, width, height = state
+        return center_x-width/2, center_y-height/2, width, height
+
+    def _center_distance(self, predicted, box):
+        offset_x = (box[0]+box[2]/2-predicted[0])/max(predicted[2], 1.0)
+        offset_y = (box[1]+box[3]/2-predicted[1])/max(predicted[3], 1.0)
+        return float(np.hypot(offset_x, offset_y))
+
+    def _size_bounds(self):
+        if self.locked and self.confirmed_size is not None:
+            floor = (max(self.min_track_pixels, self.confirmed_size[0]*self.lock_size_ratio),
+                     max(self.min_track_pixels, self.confirmed_size[1]*self.lock_size_ratio))
+            ceiling = (max(floor[0], self.confirmed_size[0]*self.lock_size_max_ratio),
+                       max(floor[1], self.confirmed_size[1]*self.lock_size_max_ratio))
+            return floor, ceiling
+        return ((self.min_track_pixels, self.min_track_pixels),
+                (float("inf"), float("inf")))
+
+    def _clamp_size(self, state):
+        floor, ceiling = self._size_bounds()
+        state[2] = min(max(state[2], floor[0]), ceiling[0])
+        state[3] = min(max(state[3], floor[1]), ceiling[1])
+        return state
+
+    def _expired(self, now):
+        if self.track is None:
+            return True
+        if self.locked:
+            return (now-self.track.seen_at > self.lock_max_age
+                    or now-self.track.detected_at > self.lock_flow_max_age)
+        return now-self.track.detected_at > self.max_age
 
     @staticmethod
     def _features(gray, box):
@@ -133,18 +378,8 @@ class DroneTracker:
         points[:, 0, 1] += y0
         return points
 
-    @staticmethod
-    def _iou(first, second):
-        ax1, ay1, aw, ah = first
-        bx1, by1, bw, bh = second
-        ax2, ay2, bx2, by2 = ax1+aw, ay1+ah, bx1+bw, by1+bh
-        overlap = max(0.0, min(ax2, bx2)-max(ax1, bx1))*max(0.0, min(ay2, by2)-max(ay1, by1))
-        union = aw*ah+bw*bh-overlap
-        return overlap/union if union else 0.0
-
     def _flow(self, current):
-        if (self.previous_gray is None or self.points is None or len(self.points) < 4
-                or self.track is None):
+        if (self.previous_gray is None or self.points is None or len(self.points) < 4):
             return None
         following, status, _ = cv2.calcOpticalFlowPyrLK(
             self.previous_gray, current, self.points, None,
@@ -158,67 +393,174 @@ class DroneTracker:
         old_points = self.points.reshape(-1, 2)[good]
         new_points = following.reshape(-1, 2)[good]
         delta = np.median(new_points-old_points, axis=0)
-        x, y, width, height = self.track.box
+        width, height = self.position[2], self.position[3]
         if abs(delta[0]) > max(24, width*.75) or abs(delta[1]) > max(24, height*.75):
             return None
         self.points = new_points.reshape(-1, 1, 2)
-        return x+float(delta[0]), y+float(delta[1]), width, height
+        return delta
 
-    def _visible(self, now):
-        if self.track is None:
-            return False
-        if now-self.track.detected_at > self.max_age:
-            self.track = None
-            self.points = None
-            return False
-        return True
+    def _associate(self, predicted, detections):
+        predicted_box = self._to_box(predicted)
+        best, best_score = None, float("-inf")
+        for detection in detections:
+            overlap = _iou(predicted_box, detection.box)
+            offset_x = (detection.box[0]+detection.box[2]/2-predicted[0])/max(predicted[2], 1.0)
+            offset_y = (detection.box[1]+detection.box[3]/2-predicted[1])/max(predicted[3], 1.0)
+            distance = float(np.hypot(offset_x, offset_y))
+            if overlap < .03 and distance > self.association_reach:
+                continue
+            score = overlap*2.0+(self.association_reach-min(distance, self.association_reach))+detection.confidence*.5
+            if score > best_score:
+                best, best_score = detection, score
+        return best
 
-    def update(self, frame, detections, now):
-        current = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        best = max(detections, key=lambda item: item.confidence, default=None)
-        if best is not None:
-            detected = tuple(float(value) for value in best.box)
-            if self.track and self._iou(self.track.box, detected) >= .10:
-                detected = tuple(old+(new-old)*TRACK_SMOOTHING
-                                 for old, new in zip(self.track.box, detected))
-            self.track = Track(detected, best.confidence, now, now)
-            self.points = self._features(current, detected)
-        elif self.track is not None:
-            moved = self._flow(current)
-            if moved is not None:
-                self.track = replace(self.track, box=moved, seen_at=now)
-            if self.points is None:
-                self.points = self._features(current, self.track.box)
-        self.previous_gray = current
-        if not self._visible(now) or self.track is None:
+    def _reset(self):
+        self.locked = False
+        self.track = None
+        self.position = None
+        self.confirmed_size = None
+        self.velocity[:] = 0.0
+        self.previous_gray = None
+        self.points = None
+        self._clear_candidate()
+
+    def _output(self, frame):
+        if self.track is None or self.position is None:
             return []
-        x, y, width, height = self.track.box
+        x, y, width, height = self._to_box(self.position)
         if x+width <= 0 or y+height <= 0 or x >= frame.shape[1] or y >= frame.shape[0]:
-            self.track = None
-            self.points = None
+            self._reset()
             return []
-        x, y = max(0, x), max(0, y)
+        x, y = max(0.0, x), max(0.0, y)
         width = min(frame.shape[1]-x, width)
         height = min(frame.shape[0]-y, height)
-        if width <= 0 or height <= 0:
+        if width < MIN_BOX_PIXELS or height < MIN_BOX_PIXELS:
+            self._reset()
             return []
+        self.track.box = (x, y, width, height)
         return [Detection((round(x), round(y), round(width), round(height)),
                           LABEL, self.track.confidence)]
 
+    def update(self, frame, detections, now):
+        current = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        dt = 0.0 if self.last_at is None else float(np.clip(now-self.last_at, 0.0, .5))
+        if self.position is None:
+            best = max(detections, key=lambda item: item.confidence, default=None)
+            if best is None:
+                self.previous_gray, self.last_at = current, now
+                return []
+            moving = self._motion(current, best.box) >= self.motion_min
+            required = self.start_confidence if moving else self.static_confidence
+            if best.confidence < required:
+                self.previous_gray, self.last_at = current, now
+                return []
+            if (self.candidate_box is not None and now-self.candidate_at <= CANDIDATE_MAX_AGE
+                    and self._near(self.candidate_box, best.box)):
+                self.candidate_hits += 1
+                self.candidate_motion += 1 if moving else -1
+                self.candidate_motion = max(0, self.candidate_motion)
+            else:
+                self.candidate_hits = 1
+                self.candidate_motion = 1 if moving else 0
+            self.candidate_box = best.box
+            self.candidate_confidence = best.confidence
+            self.candidate_at = now
+            required_hits = (max(self.confirm_hits, self.motion_confirm_hits)
+                             if best.source == "motion" else self.confirm_hits)
+            motion_ok = (self.candidate_motion >= max(1, self.confirm_hits-1)
+                         or best.confidence >= self.static_confidence)
+            if (self.candidate_hits < required_hits
+                    or (self.confirm_hits > 1 and not motion_ok)):
+                self.previous_gray, self.last_at = current, now
+                return []
+            self._clear_candidate()
+            self.position = self._to_center(best.box)
+            self.confirmed_size = (float(best.box[2]), float(best.box[3]))
+            self.velocity[:] = 0.0
+            self.track = Track(tuple(float(value) for value in best.box),
+                               best.confidence, now, now)
+            self.locked = True
+            self.points = self._features(current, best.box)
+            self.previous_gray, self.last_at = current, now
+            return self._output(frame)
+        predicted = self._clamp_size(self.position+self.velocity*dt)
+        measurement, detected, size_gain = None, False, 0.0
+        confidence = self.track.confidence
+        match = self._associate(predicted, detections) if detections else None
+        if match is not None:
+            measurement = self._to_center(match.box)
+            measurement[2:4] = np.maximum(measurement[2:4], MIN_BOX_PIXELS)
+            detected = True
+            size_gain = DETECTION_SIZE_GAIN if match.source != "motion" else 0.0
+            confidence = .55*match.confidence+.45*self.track.confidence
+        else:
+            reacquire = None
+            if (self.locked and detections
+                    and now-self.track.detected_at >= self.lock_reacquire_after):
+                nearby = [item for item in detections
+                          if self._center_distance(predicted, item.box)
+                          <= self.lock_reacquire_reach]
+                reacquire = max(nearby, key=lambda item: item.confidence, default=None)
+            if reacquire is not None and reacquire.confidence >= self.start_confidence:
+                measurement = self._to_center(reacquire.box)
+                measurement[2:4] = np.maximum(measurement[2:4], MIN_BOX_PIXELS)
+                detected = True
+                size_gain = DETECTION_SIZE_GAIN if reacquire.source != "motion" else 0.0
+                confidence = reacquire.confidence
+            else:
+                delta = self._flow(current)
+                if delta is not None:
+                    measurement = predicted.copy()
+                    measurement[0:2] = self.position[0:2]+delta
+        if measurement is not None:
+            residual = measurement-predicted
+            position_gain = DETECTION_POSITION_GAIN if detected else 1.0
+            self.position = predicted+np.array([
+                residual[0]*position_gain, residual[1]*position_gain,
+                residual[2]*size_gain, residual[3]*size_gain])
+            if dt > 0:
+                self.velocity += VELOCITY_GAIN*residual/dt
+                self.velocity[0:2] = np.clip(self.velocity[0:2], -1800, 1800)
+                self.velocity[2:4] = np.clip(self.velocity[2:4], -900, 900)
+            if detected:
+                self.track.detected_at = now
+                self.track.confidence = confidence
+                self.points = self._features(current, self._to_box(self.position))
+            elif self.points is None or len(self.points) < 4:
+                self.points = self._features(current, self._to_box(self.position))
+            self.track.seen_at = now
+        else:
+            self.position = predicted
+            self.velocity[0:2] *= .9
+            self.velocity[2:4] *= .9
+        self._clamp_size(self.position)
+        self.track.box = tuple(self._to_box(self.position))
+        self.last_at = now
+        self.previous_gray = current
+        if not detected and dt > 0:
+            floor = self.lock_confidence if self.locked else 0.0
+            decay = .05 if self.locked else .15
+            self.track.confidence = max(floor, self.track.confidence-decay*dt)
+        if self._expired(now):
+            self._reset()
+            return []
+        return self._output(frame)
+
     def state(self, now):
-        if not self._visible(now) or self.track is None:
-            return {"visible": False, "confidence": None, "tracking": False}
+        if self._expired(now):
+            return {"visible": False, "confidence": None, "tracking": False, "locked": False}
         return {"visible": True, "confidence": round(self.track.confidence, 4),
-                "tracking": now-self.track.detected_at > .20}
+                "tracking": self.locked or now-self.track.detected_at > .20,
+                "locked": self.locked, "box": [round(value) for value in self.track.box]}
 
 
-def annotate(frame, detections, fps, stream="LOCAL", ai_ready=True):
+def annotate(frame, detections, fps, stream="LOCAL", ai_ready=True, locked=False):
     accent = GREEN
     font = cv2.FONT_HERSHEY_SIMPLEX
     for detection in detections:
         x, y, width, height = detection.box
-        cv2.rectangle(frame, (x, y), (x+width, y+height), accent, 3)
-        text = f"{detection.label}  {detection.confidence:.0%}"
+        cv2.rectangle(frame, (x, y), (x+width, y+height), accent, 5 if locked else 3)
+        text = f"{detection.label}  {detection.confidence:.0%}"+("  LOCKED" if locked else "")
         text_width, _ = cv2.getTextSize(text, font, .72, 2)[0]
         label_x = max(0, min(x, frame.shape[1]-text_width-18))
         label_y = min(frame.shape[0]-31, max(HUD_HEIGHT+1, y-31))

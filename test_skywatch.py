@@ -13,7 +13,7 @@ import paho.mqtt.client as mqtt
 
 from dashboard import Bridge, handler_for
 from skywatch_config import DEVICE_TOPIC, RELAY_COMMAND, RELAY_STATE, SENSOR_TOPIC
-from vision import Detection, DroneTracker, decode
+from vision import Detection, DroneTracker, MotionDetector, decode, fuse_boxes, grow_box
 
 BOOT = "0123456789abcdef"
 SENSOR = {"distance_cm": 42.5, "timestamp_ms": 1796100000000, "sensor_status": "ok"}
@@ -214,7 +214,7 @@ class VisionTests(unittest.TestCase):
         np.testing.assert_allclose(detections[0][0], [10, 20, 40, 50])
 
     def test_tracker_holds_detection_then_expires(self):
-        tracker = DroneTracker()
+        tracker = DroneTracker(confirm_hits=1, max_age=.8, lock_max_age=.8)
         frame = np.zeros((100, 120, 3), dtype=np.uint8)
         detection = Detection((10, 20, 30, 25), "DRONE", .87)
         visible = tracker.update(frame, [detection], 10.0)
@@ -226,7 +226,7 @@ class VisionTests(unittest.TestCase):
         self.assertFalse(tracker.state(10.81)["visible"])
 
     def test_tracker_follows_optical_flow_between_detections(self):
-        tracker = DroneTracker()
+        tracker = DroneTracker(confirm_hits=1)
         patch = np.random.default_rng(7).integers(0, 255, (70, 90, 3), dtype=np.uint8)
         x = y = 50
         visible = None
@@ -239,11 +239,185 @@ class VisionTests(unittest.TestCase):
         self.assertEqual(visible[0].box, (86, 50, 90, 70))
 
     def test_tracker_rejects_box_already_outside_frame(self):
-        tracker = DroneTracker()
+        tracker = DroneTracker(confirm_hits=1)
         frame = np.zeros((100, 120, 3), dtype=np.uint8)
         outside = Detection((150, 20, 20, 20), "DRONE", .87)
         self.assertEqual(tracker.update(frame, [outside], 1.0), [])
         self.assertFalse(tracker.state(1.0)["visible"])
+        sliver = Detection((117, 20, 20, 20), "DRONE", .80)
+        self.assertEqual(tracker.update(frame, [sliver], 1.1), [])
+        self.assertFalse(tracker.state(1.1)["visible"])
+
+    def test_tracker_requires_repeated_detection(self):
+        tracker = DroneTracker(confirm_hits=3, start_confidence=.40, motion_min=0)
+        frame = np.zeros((200, 300, 3), dtype=np.uint8)
+        detection = Detection((80, 80, 40, 40), "DRONE", .45)
+        self.assertEqual(tracker.update(frame, [detection], 0.0), [])
+        self.assertEqual(tracker.update(frame, [detection], 0.15), [])
+        self.assertFalse(tracker.state(0.20)["visible"])
+        self.assertEqual(tracker.update(frame, [], 0.25), [])
+        visible = tracker.update(frame, [detection], 0.30)
+        self.assertEqual(visible[0].label, "DRONE")
+
+        weak = DroneTracker(confirm_hits=3, start_confidence=.40, motion_min=0)
+        low = Detection((80, 80, 40, 40), "DRONE", .30)
+        for moment in (0.0, 0.15, 0.30, 0.45):
+            self.assertEqual(weak.update(frame, [low], moment), [])
+        self.assertFalse(weak.state(0.45)["visible"])
+
+    def test_tracker_rejects_static_candidate(self):
+        tracker = DroneTracker(confirm_hits=3, start_confidence=.40)
+        frame = np.zeros((200, 300, 3), dtype=np.uint8)
+        detection = Detection((80, 80, 40, 40), "DRONE", .55)
+        for index in range(6):
+            self.assertEqual(tracker.update(frame, [detection], index*.15), [])
+        self.assertFalse(tracker.state(1.0)["visible"])
+
+    def test_tracker_confirms_moving_candidate(self):
+        tracker = DroneTracker(confirm_hits=3, start_confidence=.40)
+        generator = np.random.default_rng(11)
+        visible = []
+        for index in range(3):
+            frame = np.zeros((200, 300, 3), dtype=np.uint8)
+            frame[80:120, 80:120] = generator.integers(0, 255, (40, 40, 3), dtype=np.uint8)
+            detection = Detection((80, 80, 40, 40), "DRONE", .60)
+            visible = tracker.update(frame, [detection], index*.15)
+        self.assertEqual(visible[0].label, "DRONE")
+
+    def test_tracker_confirms_high_confidence_static_drone(self):
+        tracker = DroneTracker(confirm_hits=3, start_confidence=.30, static_confidence=.65)
+        frame = np.zeros((200, 300, 3), dtype=np.uint8)
+        detection = Detection((80, 80, 40, 40), "DRONE", .70)
+        visible = []
+        for index in range(3):
+            visible = tracker.update(frame, [detection], index*.15)
+        self.assertEqual(visible[0].label, "DRONE")
+
+    def test_partial_boxes_fuse_to_full_extent(self):
+        fused = fuse_boxes([((10, 10, 20, 20), .50), ((20, 15, 60, 50), .40),
+                            ((200, 200, 10, 10), .20)])
+        self.assertEqual(len(fused), 2)
+        full_box = max(fused, key=lambda item: item[1])
+        self.assertEqual(full_box, ((10, 10, 70, 55), .50))
+        self.assertEqual(grow_box((50, 50, 20, 20), 1.5), (45.0, 45.0, 30.0, 30.0))
+
+    def test_tracker_locks_and_keeps_optical_flow_track(self):
+        tracker = DroneTracker(confirm_hits=1, max_age=.5, lock_max_age=10, lock_flow_max_age=10)
+        patch = np.random.default_rng(21).integers(0, 255, (70, 90, 3), dtype=np.uint8)
+        x, y = 50, 50
+        frame = np.zeros((200, 300, 3), dtype=np.uint8)
+        frame[y:y+70, x:x+90] = patch
+        visible = tracker.update(frame, [Detection((x, y, 90, 70), "DRONE", .90)], 0.0)
+        self.assertTrue(visible)
+        self.assertTrue(tracker.state(0.0)["locked"])
+        for index in range(1, 40):
+            x += 2
+            frame = np.zeros((200, 300, 3), dtype=np.uint8)
+            frame[y:y+70, x:x+90] = patch
+            visible = tracker.update(frame, [], index*.1)
+        state = tracker.state(3.9)
+        self.assertTrue(visible)
+        self.assertTrue(state["locked"])
+        self.assertTrue(state["visible"])
+        self.assertGreater(state["confidence"], 0.0)
+
+    def test_lock_expires_shortly_after_last_detection(self):
+        tracker = DroneTracker(confirm_hits=1, max_age=.5, lock_max_age=10, lock_flow_max_age=2.5)
+        patch = np.random.default_rng(31).integers(0, 255, (70, 90, 3), dtype=np.uint8)
+        x, y = 50, 50
+        frame = np.zeros((200, 300, 3), dtype=np.uint8)
+        frame[y:y+70, x:x+90] = patch
+        tracker.update(frame, [Detection((x, y, 90, 70), "DRONE", .90)], 0.0)
+        visible = []
+        for index in range(1, 16):
+            x += 2
+            frame = np.zeros((200, 300, 3), dtype=np.uint8)
+            frame[y:y+70, x:x+90] = patch
+            visible = tracker.update(frame, [], index*.1)
+        self.assertTrue(visible)
+        self.assertTrue(tracker.state(1.5)["locked"])
+        for index in range(16, 31):
+            x += 2
+            frame = np.zeros((200, 300, 3), dtype=np.uint8)
+            frame[y:y+70, x:x+90] = patch
+            visible = tracker.update(frame, [], index*.1)
+        self.assertEqual(visible, [])
+        self.assertFalse(tracker.state(3.0)["visible"])
+
+    def test_locked_track_does_not_collapse_below_size_floor(self):
+        tracker = DroneTracker(confirm_hits=1, max_age=.5, lock_max_age=10)
+        frame = np.zeros((300, 400, 3), dtype=np.uint8)
+        visible = tracker.update(frame, [Detection((100, 100, 100, 80), "DRONE", .80)], 0.0)
+        self.assertEqual(visible[0].box, (100, 100, 100, 80))
+        for index in range(1, 12):
+            tiny = Detection((145, 135, 12, 12), "DRONE", .80)
+            visible = tracker.update(frame, [tiny], index*.1)
+        self.assertTrue(visible)
+        self.assertGreaterEqual(visible[0].box[2], 30)
+        self.assertGreaterEqual(visible[0].box[3], 24)
+
+    def test_locked_track_ignores_far_reacquire(self):
+        tracker = DroneTracker(confirm_hits=1, max_age=.5, lock_max_age=10,
+                               lock_reacquire_reach=3.0)
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        visible = tracker.update(frame, [Detection((100, 100, 100, 80), "DRONE", .80)], 0.0)
+        self.assertEqual(visible[0].box[0], 100)
+        far = Detection((1000, 550, 100, 80), "DRONE", .95)
+        visible = tracker.update(frame, [far], 0.8)
+        self.assertTrue(visible)
+        self.assertLess(visible[0].box[0], 300)
+        self.assertLess(visible[0].box[1], 300)
+
+    def test_motion_candidate_needs_extra_hits(self):
+        tracker = DroneTracker(confirm_hits=2, motion_confirm_hits=3,
+                               start_confidence=.20, motion_min=0)
+        generator = np.random.default_rng(3)
+        for index in range(2):
+            frame = np.zeros((200, 300, 3), dtype=np.uint8)
+            frame[80:120, 80:120] = generator.integers(0, 255, (40, 40, 3), dtype=np.uint8)
+            detection = Detection((80, 80, 40, 40), "DRONE", .34, "motion")
+            self.assertEqual(tracker.update(frame, [detection], index*.1), [])
+        frame = np.zeros((200, 300, 3), dtype=np.uint8)
+        frame[80:120, 80:120] = generator.integers(0, 255, (40, 40, 3), dtype=np.uint8)
+        detection = Detection((80, 80, 40, 40), "DRONE", .34, "motion")
+        self.assertEqual(tracker.update(frame, [detection], .2)[0].box, (80, 80, 40, 40))
+
+    def test_motion_detector_finds_moving_blob(self):
+        detector = MotionDetector()
+        blank = np.zeros((180, 320, 3), dtype=np.uint8)
+        for _ in range(10):
+            detector.update(blank)
+        found = []
+        for index in range(4):
+            frame = blank.copy()
+            x = 40+index*20
+            frame[80:112, x:x+32] = 255
+            found = detector.update(frame)
+        self.assertTrue(found)
+        self.assertEqual(found[0].label, "DRONE")
+        self.assertGreater(found[0].box[2], 20)
+
+    def test_tracker_smooths_jitter_and_coasts(self):
+        frame = np.zeros((300, 400, 3), dtype=np.uint8)
+        tracker = DroneTracker(confirm_hits=1, max_age=.8)
+        tracker.update(frame, [Detection((150, 100, 40, 40), "DRONE", .60)], 0.0)
+        positions = []
+        for index in range(1, 9):
+            offset = 8 if index % 2 else -8
+            noisy = Detection((150+offset, 100, 40, 40), "DRONE", .60)
+            visible = tracker.update(frame, [noisy], index*.1)
+            positions.append(visible[0].box[0])
+        self.assertLess(max(positions)-min(positions), 16)
+
+        tracker = DroneTracker(confirm_hits=1, max_age=.8, lock_max_age=.8)
+        x = 100
+        for index in range(8):
+            tracker.update(frame, [Detection((x, 100, 40, 40), "DRONE", .60)], index*.1)
+            x += 5
+        first = tracker.update(frame, [], .8)[0].box[0]
+        second = tracker.update(frame, [], .9)[0].box[0]
+        self.assertGreater(second, first)
+        self.assertEqual(tracker.update(frame, [], 1.55), [])
 
 
 if __name__ == "__main__":
