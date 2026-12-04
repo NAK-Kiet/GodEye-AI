@@ -49,6 +49,7 @@ MOTION_ASPECT_MAX = max(MOTION_ASPECT_MIN, float(os.environ.get("SKYWATCH_MOTION
 HUD_HEIGHT = 64
 GREEN = (70, 220, 90)
 LABEL = "DRONE"
+MOTION_LABEL = "MOTION"
 
 
 @dataclass(frozen=True)
@@ -159,7 +160,7 @@ class MotionDetector:
             box = tuple(int(round(value)) for value in box)
             if box[2] < 12 or box[3] < 12:
                 continue
-            detections.append(Detection(box, LABEL, MOTION_CONFIDENCE, "motion"))
+            detections.append(Detection(box, MOTION_LABEL, MOTION_CONFIDENCE, "motion"))
         return detections
 
 
@@ -252,6 +253,7 @@ class Track:
     confidence: float
     detected_at: float
     seen_at: float
+    source: str = "model"
 
 
 class DroneTracker:
@@ -409,7 +411,8 @@ class DroneTracker:
             distance = float(np.hypot(offset_x, offset_y))
             if overlap < .03 and distance > self.association_reach:
                 continue
-            score = overlap*2.0+(self.association_reach-min(distance, self.association_reach))+detection.confidence*.5
+            score = (overlap*2.0+(self.association_reach-min(distance, self.association_reach))
+                     + detection.confidence*.5 + (.25 if detection.source != "motion" else 0.0))
             if score > best_score:
                 best, best_score = detection, score
         return best
@@ -438,14 +441,16 @@ class DroneTracker:
             self._reset()
             return []
         self.track.box = (x, y, width, height)
+        label = LABEL if self.track.source != "motion" else MOTION_LABEL
         return [Detection((round(x), round(y), round(width), round(height)),
-                          LABEL, self.track.confidence)]
+                          label, self.track.confidence)]
 
     def update(self, frame, detections, now):
         current = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         dt = 0.0 if self.last_at is None else float(np.clip(now-self.last_at, 0.0, .5))
         if self.position is None:
-            best = max(detections, key=lambda item: item.confidence, default=None)
+            best = max(detections, key=lambda item: (item.source != "motion", item.confidence),
+                       default=None)
             if best is None:
                 self.previous_gray, self.last_at = current, now
                 return []
@@ -478,8 +483,8 @@ class DroneTracker:
             self.confirmed_size = (float(best.box[2]), float(best.box[3]))
             self.velocity[:] = 0.0
             self.track = Track(tuple(float(value) for value in best.box),
-                               best.confidence, now, now)
-            self.locked = True
+                               best.confidence, now, now, best.source)
+            self.locked = best.source != "motion"
             self.points = self._features(current, best.box)
             self.previous_gray, self.last_at = current, now
             return self._output(frame)
@@ -493,6 +498,11 @@ class DroneTracker:
             detected = True
             size_gain = DETECTION_SIZE_GAIN if match.source != "motion" else 0.0
             confidence = .55*match.confidence+.45*self.track.confidence
+            if match.source != "motion":
+                self.track.source = "model"
+                if not self.locked and match.confidence >= self.lock_confidence:
+                    self.locked = True
+                    self.confirmed_size = (float(match.box[2]), float(match.box[3]))
         else:
             reacquire = None
             if (self.locked and detections
@@ -507,6 +517,11 @@ class DroneTracker:
                 detected = True
                 size_gain = DETECTION_SIZE_GAIN if reacquire.source != "motion" else 0.0
                 confidence = reacquire.confidence
+                if reacquire.source != "motion":
+                    self.track.source = "model"
+                    if not self.locked and reacquire.confidence >= self.lock_confidence:
+                        self.locked = True
+                        self.confirmed_size = (float(reacquire.box[2]), float(reacquire.box[3]))
             else:
                 delta = self._flow(current)
                 if delta is not None:
@@ -548,10 +563,12 @@ class DroneTracker:
 
     def state(self, now):
         if self._expired(now):
-            return {"visible": False, "confidence": None, "tracking": False, "locked": False}
+            return {"visible": False, "confidence": None, "tracking": False, "locked": False,
+                    "source": None}
         return {"visible": True, "confidence": round(self.track.confidence, 4),
                 "tracking": self.locked or now-self.track.detected_at > .20,
-                "locked": self.locked, "box": [round(value) for value in self.track.box]}
+                "locked": self.locked, "source": self.track.source,
+                "box": [round(value) for value in self.track.box]}
 
 
 def annotate(frame, detections, fps, stream="LOCAL", ai_ready=True, locked=False):

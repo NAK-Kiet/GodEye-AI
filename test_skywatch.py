@@ -382,6 +382,39 @@ class VisionTests(unittest.TestCase):
         detection = Detection((80, 80, 40, 40), "DRONE", .34, "motion")
         self.assertEqual(tracker.update(frame, [detection], .2)[0].box, (80, 80, 40, 40))
 
+    def test_motion_only_track_is_not_locked(self):
+        tracker = DroneTracker(confirm_hits=1, motion_confirm_hits=2,
+                               start_confidence=.20, motion_min=0)
+        generator = np.random.default_rng(7)
+        visible = []
+        for index in range(2):
+            frame = np.zeros((200, 300, 3), dtype=np.uint8)
+            frame[80:120, 80:120] = generator.integers(0, 255, (40, 40, 3), dtype=np.uint8)
+            detection = Detection((80, 80, 40, 40), "MOTION", .34, "motion")
+            visible = tracker.update(frame, [detection], index*.1)
+        self.assertTrue(visible)
+        self.assertEqual(visible[0].label, "MOTION")
+        state = tracker.state(.2)
+        self.assertTrue(state["visible"])
+        self.assertFalse(state["locked"])
+        self.assertEqual(state["source"], "motion")
+
+    def test_motion_track_locks_when_model_confirms(self):
+        tracker = DroneTracker(confirm_hits=1, motion_confirm_hits=2,
+                               start_confidence=.20, lock_confidence=.20, motion_min=0)
+        generator = np.random.default_rng(8)
+        frame = np.zeros((200, 300, 3), dtype=np.uint8)
+        frame[80:120, 80:120] = generator.integers(0, 255, (40, 40, 3), dtype=np.uint8)
+        tracker.update(frame, [Detection((80, 80, 40, 40), "MOTION", .34, "motion")], 0.0)
+        visible = tracker.update(frame, [Detection((80, 80, 40, 40), "MOTION", .34, "motion")], 0.1)
+        self.assertEqual(visible[0].label, "MOTION")
+        self.assertFalse(tracker.state(.1)["locked"])
+        visible = tracker.update(frame, [Detection((80, 80, 40, 40), "DRONE", .55)], 0.2)
+        self.assertEqual(visible[0].label, "DRONE")
+        state = tracker.state(.2)
+        self.assertTrue(state["locked"])
+        self.assertEqual(state["source"], "model")
+
     def test_motion_detector_finds_moving_blob(self):
         detector = MotionDetector()
         blank = np.zeros((180, 320, 3), dtype=np.uint8)
@@ -394,7 +427,7 @@ class VisionTests(unittest.TestCase):
             frame[80:112, x:x+32] = 255
             found = detector.update(frame)
         self.assertTrue(found)
-        self.assertEqual(found[0].label, "DRONE")
+        self.assertEqual(found[0].label, "MOTION")
         self.assertGreater(found[0].box[2], 20)
 
     def test_tracker_smooths_jitter_and_coasts(self):
