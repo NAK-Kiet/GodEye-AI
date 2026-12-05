@@ -22,6 +22,10 @@ To run the offline checks and the live workshop in one command, use `run-all.ps1
 
 Pass `-Model <path>`, `-Batch`, or `-Device` to tune the evaluation; `-SkipEval` or `-SkipTests` to skip steps; `-Mode Local` to rehearse without Factory-AIoT; and `-RunSeconds 30` for a bounded session.
 
+### Keeping the detector drone-only
+
+The live detector is a single `drone` class trained with public **non-drone** images as empty-label negatives: COCO 2017 val frames (people, faces, heads, animals, and everyday scenes) plus empty room frames. That teaches the model to stay silent on everything that is not a drone, which is what stops faces and background objects from being boxed. To rebuild the training set and retrain, see [`training/README.md`](training/README.md) and `training/retrain_full.ps1`; the exported 480/640 ONNX files land in `models/` and the launcher picks them up automatically. If a false box still appears, raise `SKYWATCH_STATIC_CONFIDENCE` (default `0.60`) or `SKYWATCH_START_CONFIDENCE` (default `0.20`) before launch.
+
 ### Live drone recognition and tracking
 
 ```powershell
