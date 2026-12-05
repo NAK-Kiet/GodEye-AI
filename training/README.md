@@ -192,6 +192,12 @@ gh release create drone-detector-v1 dist\* models\drone-yolo11n-finetuned-*.onnx
 
 Recombine the dataset parts with `copy /b partaa + partab dataset.zip` on Windows before extracting.
 
+The December 5, 2026 build is published as [release `drone-detector-v1`](https://github.com/NAK-Kiet/GodEye-AI/releases/tag/drone-detector-v1):
+the 480/640 ONNX models, metrics, and all 24 dataset parts (2,429,003,473 bytes, SHA-256
+`107a8fa3f39895c7d7ab1cdd8ac8b469748df5f2becbfaf0e47206cd2cf2f135`). Use the
+`drone-dataset-v1.zip.part*` glob with `copy /b` or `cat` to rebuild the zip, then verify against
+`SHA256SUMS.txt`.
+
 ## Evaluate
 
 ```powershell
