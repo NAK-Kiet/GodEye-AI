@@ -124,6 +124,33 @@ publishing and are not an accuracy benchmark against a real drone.
 Pass `-Model <path>` to select a different file. The exported
 ONNX files are git-ignored and remain local because the training data license is non-commercial.
 
+## Strict drone-only retrain with public negatives
+
+The detector must box real drones and stay silent on people, faces, heads, animals, and everyday
+objects. The earlier fine-tunes only used drone images plus empty room frames, so they still fired
+on faces. `build_dataset.py` adds public **non-drone** images as empty-label negatives:
+
+```powershell
+# Optional public negatives: COCO 2017 val (5,000 real-world images with people, faces, animals)
+curl.exe -fL -C - -o training\negatives\val2017.zip http://images.cocodataset.org/zips/val2017.zip
+Expand-Archive training\negatives\val2017.zip -DestinationPath training\negatives
+
+# 80/10/10 re-split of the local 21,660-image drone set
+# (or point --source at training\data once the official train/val split is downloaded)
+.\.venv\Scripts\python.exe training\build_dataset.py --source training\data_split_full `
+    --out training\data_curated --train-cap 30000 --val-cap 3000 `
+    --negatives training\negatives\val2017 runtime\diag runtime\diag-run6 `
+    --neg-train 3000 --neg-val 600
+
+# Train, export 480/640, and evaluate on the official test set
+.\training\retrain_full.ps1
+```
+
+Negatives are ordinary images with empty label files, so the one-class model learns to output
+nothing for them. Mixing 3,000 public negatives with ~17,000 drone images and the room frames
+targets both the face/head false positives and the static-background locks. The COCO images are
+public and used only as training negatives; check their source licenses before redistribution.
+
 ## Evaluate
 
 ```powershell

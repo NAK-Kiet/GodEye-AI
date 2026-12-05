@@ -40,7 +40,10 @@ Thumbs.db
 /training/data_download/
 /training/data_meta/
 /training/data_split/
+/training/data_split_full/
+/training/data_curated/
 /training/data_subset/
+/training/negatives/
 /training/dataset_report.json
 /training/clips/
 /training/runs/
