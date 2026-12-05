@@ -379,12 +379,18 @@ class VisionTests(unittest.TestCase):
             frame[80:120, 80:120] = generator.integers(0, 255, (40, 40, 3), dtype=np.uint8)
             detection = Detection((80, 80, 40, 40), "DRONE", .34, "motion")
             self.assertEqual(tracker.update(frame, [detection], index*.1), [])
+            self.assertIsNone(tracker.state(index*.1)["source"])
         frame = np.zeros((200, 300, 3), dtype=np.uint8)
         frame[80:120, 80:120] = generator.integers(0, 255, (40, 40, 3), dtype=np.uint8)
         detection = Detection((80, 80, 40, 40), "DRONE", .34, "motion")
-        self.assertEqual(tracker.update(frame, [detection], .2)[0].box, (80, 80, 40, 40))
+        # The third hit starts an internal motion track, but motion is never drawn.
+        self.assertEqual(tracker.update(frame, [detection], .2), [])
+        state = tracker.state(.2)
+        self.assertEqual(state["source"], "motion")
+        self.assertFalse(state["visible"])
+        self.assertFalse(state["locked"])
 
-    def test_motion_only_track_is_not_locked(self):
+    def test_motion_only_track_is_not_shown(self):
         tracker = DroneTracker(confirm_hits=1, motion_confirm_hits=2,
                                start_confidence=.20, motion_min=0)
         generator = np.random.default_rng(7)
@@ -394,10 +400,9 @@ class VisionTests(unittest.TestCase):
             frame[80:120, 80:120] = generator.integers(0, 255, (40, 40, 3), dtype=np.uint8)
             detection = Detection((80, 80, 40, 40), "MOTION", .34, "motion")
             visible = tracker.update(frame, [detection], index*.1)
-        self.assertTrue(visible)
-        self.assertEqual(visible[0].label, "MOTION")
+        self.assertEqual(visible, [])
         state = tracker.state(.2)
-        self.assertTrue(state["visible"])
+        self.assertFalse(state["visible"])
         self.assertFalse(state["locked"])
         self.assertEqual(state["source"], "motion")
 
@@ -409,7 +414,7 @@ class VisionTests(unittest.TestCase):
         frame[80:120, 80:120] = generator.integers(0, 255, (40, 40, 3), dtype=np.uint8)
         tracker.update(frame, [Detection((80, 80, 40, 40), "MOTION", .34, "motion")], 0.0)
         visible = tracker.update(frame, [Detection((80, 80, 40, 40), "MOTION", .34, "motion")], 0.1)
-        self.assertEqual(visible[0].label, "MOTION")
+        self.assertEqual(visible, [])
         self.assertFalse(tracker.state(.1)["locked"])
         visible = tracker.update(frame, [Detection((80, 80, 40, 40), "DRONE", .55)], 0.2)
         self.assertEqual(visible[0].label, "DRONE")

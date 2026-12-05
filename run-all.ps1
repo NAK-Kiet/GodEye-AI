@@ -27,7 +27,9 @@ try {
     }
 
     if (-not $Model) {
-        $Model = @('models/drone-yolo11n-finetuned-640.onnx',
+        $Model = @('models/drone-yolo11s-finetuned-640.onnx',
+                   'models/drone-yolo11s-finetuned-480.onnx',
+                   'models/drone-yolo11n-finetuned-640.onnx',
                    'models/drone-yolo11n-finetuned-480.onnx') |
             Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
         if (-not $Model) { $Model = 'models/drone-yolo11n-480.onnx' }

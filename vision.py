@@ -210,12 +210,17 @@ def decode(output, threshold=CONFIDENCE_THRESHOLD):
 
 
 class DroneDetector:
-    def __init__(self, model, size=None):
+    def __init__(self, model, size=None, tiles=None):
         self.net = cv2.dnn.readNetFromONNX(str(model))
         self.output_names = self.net.getUnconnectedOutLayersNames()
         self.size = int(size) if size else model_input_size(model)
+        # Optional sliced inference: split the frame into an NxN grid with overlap and run
+        # the model on each tile. Small distant drones get many more pixels per inference,
+        # which raises recall at a proportional CPU/GPU cost.
+        self.tiles = max(0, int(tiles)) if tiles is not None else max(
+            0, int(os.environ.get("SKYWATCH_TILES", "0")))
 
-    def detect(self, frame):
+    def _infer(self, frame):
         height, width = frame.shape[:2]
         square, scale, left, top = letterbox(frame, self.size)
         self.net.setInput(cv2.dnn.blobFromImage(square, 1/255.0, (self.size, self.size),
@@ -237,6 +242,25 @@ class DroneDetector:
                 int(min(width-1, x2+pad_x))-int(max(0, x1-pad_x)),
                 int(min(height-1, y2+pad_y))-int(max(0, y1-pad_y)),
             ], score))
+        return mapped
+
+    def detect(self, frame):
+        height, width = frame.shape[:2]
+        mapped = []
+        if self.tiles >= 2:
+            overlap = .15
+            for row in range(self.tiles):
+                for column in range(self.tiles):
+                    x0 = max(0, int((column/self.tiles-overlap)*width))
+                    x1 = min(width, int((column+1)/self.tiles*width+overlap*width))
+                    y0 = max(0, int((row/self.tiles-overlap)*height))
+                    y1 = min(height, int((row+1)/self.tiles*height+overlap*height))
+                    if x1-x0 < 16 or y1-y0 < 16:
+                        continue
+                    for box, score in self._infer(frame[y0:y1, x0:x1]):
+                        mapped.append(([box[0]+x0, box[1]+y0, box[2], box[3]], score))
+        else:
+            mapped = self._infer(frame)
         fused = [item for item in fuse_boxes(mapped) if item[1] >= CONFIDENCE_THRESHOLD]
         if not fused:
             return []
@@ -439,6 +463,10 @@ class DroneTracker:
     def _output(self, frame):
         if self.track is None or self.position is None:
             return []
+        # Motion-only tracks are an internal aid for continuity; they are never drawn or
+        # published. A box appears only once the model confirms a drone.
+        if self.track.source == "motion":
+            return []
         x, y, width, height = self._to_box(self.position)
         if x+width <= 0 or y+height <= 0 or x >= frame.shape[1] or y >= frame.shape[0]:
             self._reset()
@@ -577,6 +605,10 @@ class DroneTracker:
         if self._expired(now):
             return {"visible": False, "confidence": None, "tracking": False, "locked": False,
                     "source": None}
+        if self.track.source == "motion":
+            return {"visible": False, "confidence": round(self.track.confidence, 4),
+                    "tracking": False, "locked": False, "source": "motion",
+                    "box": [round(value) for value in self.track.box]}
         return {"visible": True, "confidence": round(self.track.confidence, 4),
                 "tracking": self.locked or now-self.track.detected_at > .20,
                 "locked": self.locked, "source": self.track.source,
@@ -589,7 +621,8 @@ def annotate(frame, detections, fps, stream="LOCAL", ai_ready=True, locked=False
     for detection in detections:
         x, y, width, height = detection.box
         cv2.rectangle(frame, (x, y), (x+width, y+height), accent, 5 if locked else 3)
-        text = f"{detection.label}  {detection.confidence:.0%}"+("  LOCKED" if locked else "")
+        marker = "  [+] LOCKED" if locked else "  [+]"
+        text = f"{detection.label}{marker}  {detection.confidence:.0%}"
         text_width, _ = cv2.getTextSize(text, font, .72, 2)[0]
         label_x = max(0, min(x, frame.shape[1]-text_width-18))
         label_y = min(frame.shape[0]-31, max(HUD_HEIGHT+1, y-31))

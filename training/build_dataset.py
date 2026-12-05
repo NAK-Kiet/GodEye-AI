@@ -67,6 +67,8 @@ def main() -> None:
     parser.add_argument('--val-cap', type=int, default=5000)
     parser.add_argument('--test-cap', type=int, default=0, help='0 keeps every test image.')
     parser.add_argument('--negatives', nargs='*', default=[])
+    parser.add_argument('--priority-negatives', nargs='*', default=[],
+                        help='Hard negatives that are always included first (e.g. mined false positives).')
     parser.add_argument('--neg-train', type=int, default=3000)
     parser.add_argument('--neg-val', type=int, default=600)
     parser.add_argument('--seed', type=int, default=0)
@@ -94,15 +96,24 @@ def main() -> None:
     counts = {split: stage(split, cap) for split, cap in (
         ('train', args.train_cap), ('val', args.val_cap), ('test', args.test_cap))}
 
-    negatives = collect_images(args.negatives)
+    priority = collect_images(args.priority_negatives)
+    rng.shuffle(priority)
+    priority_paths = {image.resolve() for image in priority}
+    negatives = [image for image in collect_images(args.negatives)
+                 if image.resolve() not in priority_paths]
     rng.shuffle(negatives)
     added = {'train': 0, 'val': 0}
     cursor = 0
     for split, want in (('train', args.neg_train), ('val', args.neg_val)):
-        if not want or not negatives:
+        if not want:
             continue
-        selected = negatives[cursor:cursor + want]
-        cursor += len(selected)
+        if split == 'train':
+            selected = priority[:want]
+            selected += negatives[:max(0, want-len(selected))]
+            cursor = len(selected)-len(priority) if len(selected) > len(priority) else 0
+        else:
+            selected = negatives[cursor:cursor+want]
+            cursor += len(selected)
         for index, image in enumerate(selected):
             digest = hashlib.sha1(str(image).encode('utf-8')).hexdigest()[:12]
             name = f'neg-{split}-{index:05d}-{digest}{image.suffix.lower()}'
