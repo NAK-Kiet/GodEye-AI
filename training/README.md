@@ -151,6 +151,18 @@ nothing for them. Mixing 3,000 public negatives with ~17,000 drone images and th
 targets both the face/head false positives and the static-background locks. The COCO images are
 public and used only as training negatives; check their source licenses before redistribution.
 
+## Publish a release
+
+`pack_release.py` packages the curated dataset and splits it into under-2 GB parts for GitHub
+release assets (GitHub caps each asset at 2 GB):
+
+```powershell
+.\.venv\Scripts\python.exe training\pack_release.py
+gh release create drone-detector-v1 dist\* models\drone-yolo11n-finetuned-*.onnx training\runs\*.json
+```
+
+Recombine the dataset parts with `copy /b partaa + partab dataset.zip` on Windows before extracting.
+
 ## Evaluate
 
 ```powershell

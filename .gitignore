@@ -50,3 +50,4 @@ Thumbs.db
 /training/logs/
 /training/models/
 *.pt
+/dist/
