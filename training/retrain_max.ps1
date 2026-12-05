@@ -3,9 +3,9 @@ param(
     [string]$Source = 'training/data',
     [int]$TrainCap = 60000,
     [int]$ValCap = 6000,
-    [int]$NegTrain = 4000,
+    [int]$NegTrain = 4500,
     [int]$NegVal = 800,
-    [int]$Epochs = 60,
+    [int]$Epochs = 40,
     [int]$Batch = 32,
     [int]$Imgsz = 640,
     [int]$Workers = 8,
@@ -64,7 +64,8 @@ try {
         if (Test-Path $hardDir) {
             $mined = (Get-ChildItem $hardDir -File -Filter '*.jpg').Count
             if ($mined -gt 0) {
-                $negArgs += @('--priority-negatives', $hardDir)
+                $priority = @($hardDir) + @($usableNegatives | Where-Object { $_ -like '*diag*' })
+                $negArgs += @('--priority-negatives') + $priority
                 $hasNegatives = $true
             }
         }

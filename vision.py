@@ -481,6 +481,15 @@ class DroneTracker:
         if following is None or status is None:
             return None
         good = status.reshape(-1).astype(bool)
+        # Forward-backward validation drops flow points that drifted onto a different
+        # object, which keeps the locked box on the drone instead of jumping to background.
+        backward, backward_status, _ = cv2.calcOpticalFlowPyrLK(
+            current, self.previous_gray, following, None,
+            winSize=(21, 21), maxLevel=3,
+            criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 20, .01))
+        if backward is not None and backward_status is not None:
+            error = np.linalg.norm(backward.reshape(-1, 2)-self.points.reshape(-1, 2), axis=1)
+            good &= backward_status.reshape(-1).astype(bool) & (error < 1.5)
         if good.sum() < 4 or good.sum() < len(self.points)*.4:
             return None
         old_points = self.points.reshape(-1, 2)[good]

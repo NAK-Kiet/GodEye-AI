@@ -46,9 +46,12 @@ def split_file(archive: Path, out_dir: Path) -> list[Path]:
 def main() -> None:
     here = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(description='Package the curated dataset for a GitHub release.')
-    parser.add_argument('--source', type=Path, default=here / 'data_curated')
+    default_source = here / 'data_curated_full'
+    if not default_source.is_dir():
+        default_source = here / 'data_curated'
+    parser.add_argument('--source', type=Path, default=default_source)
     parser.add_argument('--out', type=Path, default=here.parent / 'dist')
-    parser.add_argument('--name', default='drone-dataset-v1.zip')
+    parser.add_argument('--name', default='drone-dataset-v2.zip')
     parser.add_argument('--keep-zip', action='store_true')
     args = parser.parse_args()
 
