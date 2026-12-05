@@ -14,8 +14,6 @@ __pycache__/
 *credentials*.bin
 
 # Private backups and diagnostic reports
-/camera_backup.py
-/FACTORY-AIOT-NETWORK-REPORT.md
 *.log
 *.pem
 *.key
