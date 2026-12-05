@@ -151,6 +151,29 @@ nothing for them. Mixing 3,000 public negatives with ~17,000 drone images and th
 targets both the face/head false positives and the static-background locks. The COCO images are
 public and used only as training negatives; check their source licenses before redistribution.
 
+### Hard-negative mining for zoom and tile false positives
+
+`training/mine_negatives.py` runs the deployed OpenCV/ONNX detector over any image folder with the
+same sliced 2×2 inference used live, and saves every region that still fires as an empty-label
+image — both the full scene and a magnified crop around the false box. Those crops are the exact
+kind of view that tiled inference and motion-gated zoom create, so retraining on them teaches the
+model to reject zoomed people, hands, and background objects.
+
+```powershell
+# Mine false positives with the current export, then retrain a larger model on everything
+.\.venv\Scripts\python.exe training\mine_negatives.py `
+    --model models\drone-yolo11n-finetuned-640.onnx `
+    --images training\negatives\val2017 runtime\diag `
+    --out training\hard_negatives --imgsz 640 --tiles 2 --conf 0.30 --max 4000
+
+.\training\retrain_max.ps1 -Source training/data_split_full -Rebuild `
+    -NegTrain 6000 -NegVal 800 -Epochs 40 -Base yolo11s.pt -Name drone-full-s
+```
+
+`retrain_max.ps1` mines fresh hard negatives (unless `-SkipMine`), rebuilds a curated set with the
+mined crops first in line, trains a larger YOLO11s model, exports 480/640 ONNX, and evaluates the
+held-out split. The mined folder is local-only and ignored by Git.
+
 ### Strict retrain results — December 5, 2026
 
 The 21,660 local images were re-split 80/10/10 (17,328 / 2,166 / 2,166) and trained for 30 epochs at

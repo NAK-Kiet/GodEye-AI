@@ -39,9 +39,9 @@ def sample_frames(clip: Path, count: int) -> list[np.ndarray]:
     return frames
 
 
-def run(model_path: Path, clips: list[Path], per_clip: int) -> dict:
-    detector = DroneDetector(model_path, size=input_size(model_path))
-    result = {'model': str(model_path), 'clips': {}}
+def run(model_path: Path, clips: list[Path], per_clip: int, tiles: int = 0) -> dict:
+    detector = DroneDetector(model_path, size=input_size(model_path), tiles=tiles)
+    result = {'model': str(model_path), 'tiles': tiles, 'clips': {}}
     for clip in clips:
         frames = sample_frames(clip, per_clip)
         durations = []
@@ -64,8 +64,9 @@ def run(model_path: Path, clips: list[Path], per_clip: int) -> dict:
             'mean_detections_per_frame': round(float(np.mean(counts)), 3) if counts else None,
             'mean_inference_ms': round(1000 * float(np.mean(durations)), 2) if durations else None,
             'input_size': input_size(model_path),
+            'tiles': tiles,
         }
-        print(f'{model_path.name} {clip.name}: {hits}/{len(frames)} frames')
+        print(f'{model_path.name} tiles={tiles} {clip.name}: {hits}/{len(frames)} frames')
     return result
 
 
@@ -75,6 +76,7 @@ def main() -> None:
     parser.add_argument('--models', nargs='+', type=Path, required=True)
     parser.add_argument('--clips', nargs='+', type=Path, default=sorted((here / 'clips').glob('*.mp4')))
     parser.add_argument('--frames', type=int, default=60, help='frames sampled per clip')
+    parser.add_argument('--tiles', type=int, default=0, help='0 = whole frame, 2/3 = sliced inference grid')
     parser.add_argument('--out', type=Path, default=here / 'runs' / 'clip_benchmark.json')
     args = parser.parse_args()
 
@@ -82,7 +84,7 @@ def main() -> None:
     if not clips:
         raise SystemExit('no clips found')
 
-    results = [run(model, clips, args.frames) for model in args.models]
+    results = [run(model, clips, args.frames, args.tiles) for model in args.models]
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(results, indent=2), encoding='utf-8')
     print(f'saved {args.out}')

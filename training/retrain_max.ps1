@@ -45,7 +45,7 @@ try {
             New-Item -ItemType Directory -Force $hardDir | Out-Null
             Write-Host 'Mining hard negatives with the current detector...' -ForegroundColor Cyan
             & $python training\mine_negatives.py --model $MineModel --images @usableMine `
-                --out $hardDir --imgsz 640 --conf 0.25 --max 3000 --device $Device `
+                --out $hardDir --imgsz 640 --tiles 2 --conf 0.30 --max 4000 `
                 *> training\logs\mine-negatives.log
             Get-Content training\logs\mine-negatives.log -Tail 3
             if ($LASTEXITCODE -ne 0) { Write-Warning 'Hard-negative mining failed; continuing without mined negatives.' }

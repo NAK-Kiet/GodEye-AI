@@ -244,9 +244,9 @@ def write_preview(frame):
             pass
 
 
-def infer(detector, frame):
+def infer(detector, frame, motion=()):
     began = time.perf_counter()
-    return detector.detect(frame), (time.perf_counter()-began)*1000
+    return detector.detect(frame, motion), (time.perf_counter()-began)*1000
 
 
 @dataclass(frozen=True)
@@ -445,11 +445,11 @@ def run(detector, publish, seconds, fps_target=WORKSHOP_FPS, benchmark_only=Fals
                             detect_at = now + 2
                         fresh_detections = detections
                         pending = None
-                    if pool is not None and pending is None and now >= detect_at:
-                        pending = pool.submit(infer, detector, frame)
-                        detect_at = now+DETECTION_INTERVAL
                     motion_detections = (motion_detector.update(frame)
                                          if detector is not None else [])
+                    if pool is not None and pending is None and now >= detect_at:
+                        pending = pool.submit(infer, detector, frame, motion_detections)
+                        detect_at = now+DETECTION_INTERVAL
                     found = fresh_detections+motion_detections
                     visible = tracker.update(frame, found, now) if detector is not None else []
                     track_state = (tracker.state(now) if detector is not None

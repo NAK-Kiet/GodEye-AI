@@ -48,13 +48,19 @@ try {
     }
 
     if (-not $SkipEval) {
-        Write-Host '[2/3] Evaluating on the 2,166-image held-out drone test split' -ForegroundColor Cyan
+        Write-Host '[2/3] Evaluating on the held-out drone test split' -ForegroundColor Cyan
         Write-Host '      Evaluation runs first so the live detector has the whole GPU.' -ForegroundColor DarkGray
         $stem = [System.IO.Path]::GetFileNameWithoutExtension($Model)
-        # data_curated is the clean benchmark: its test images were never trained on and it keeps
-        # the public non-drone negatives out of scoring so mAP reflects drones only.
+        # Prefer the full official test split once it has been built; otherwise use the
+        # 2,166-image held-out subset. Both are disjoint from the training images.
+        $benchmark = if (Test-Path -LiteralPath 'training/data_curated_full/data.yaml') {
+            'training/data_curated_full/data.yaml'
+        } else {
+            'training/data_curated/data.yaml'
+        }
+        # The curated set keeps public non-drone negatives out of scoring so mAP reflects drones.
         $datasets = @(
-            @{ Name = 'heldout'; Data = 'training/data_curated/data.yaml'; Out = "training/runs/eval-heldout-$stem.json" }
+            @{ Name = 'test'; Data = $benchmark; Out = "training/runs/eval-heldout-$stem.json" }
         )
         foreach ($d in $datasets) {
             if (-not (Test-Path -LiteralPath $d.Data)) {

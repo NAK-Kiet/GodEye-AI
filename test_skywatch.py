@@ -13,7 +13,8 @@ import paho.mqtt.client as mqtt
 
 from dashboard import Bridge, handler_for
 from skywatch_config import DEVICE_TOPIC, RELAY_COMMAND, RELAY_STATE, SENSOR_TOPIC
-from vision import Detection, DroneTracker, MotionDetector, decode, fuse_boxes, grow_box, model_input_size
+from vision import (Detection, DroneDetector, DroneTracker, MotionDetector, decode, fuse_boxes,
+                    grow_box, model_input_size)
 
 BOOT = "0123456789abcdef"
 SENSOR = {"distance_cm": 42.5, "timestamp_ms": 1796100000000, "sensor_status": "ok"}
@@ -464,6 +465,21 @@ class VisionTests(unittest.TestCase):
         self.assertEqual(model_input_size("models/drone-yolo11n-480.onnx"), 480)
         self.assertEqual(model_input_size("models/drone-yolo11n-finetuned-640.onnx"), 640)
         self.assertEqual(model_input_size("models/yolo11n-drone.onnx"), 480)
+
+    def test_motion_zoom_crops_expand_and_dedupe(self):
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        motion = [Detection((600, 300, 80, 60), "MOTION", .34, "motion")]
+        crops = DroneDetector._crops(frame, motion)
+        self.assertEqual(len(crops), 1)
+        x0, y0, x1, y1 = crops[0]
+        self.assertLess(x0, 600)
+        self.assertGreater(x1, 680)
+        self.assertLess(y0, 300)
+        self.assertGreater(y1, 360)
+        self.assertGreater((x1-x0)*(y1-y0), 80*60*4)
+        self.assertEqual(len(DroneDetector._crops(frame, motion*2)), 1)
+        edge = DroneDetector._crops(frame, [Detection((0, 0, 60, 60), "MOTION", .34)])[0]
+        self.assertEqual((edge[0], edge[1]), (0, 0))
 
     def test_motion_detector_finds_moving_blob(self):
         detector = MotionDetector()

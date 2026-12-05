@@ -21,6 +21,19 @@ FUSE_IOU = 0.25
 MIN_BOX_PIXELS = 6
 BOX_PADDING = 0.03
 BOX_GROW = max(1.0, float(os.environ.get("SKYWATCH_BOX_GROW", "1.30")))
+# Motion-gated zoom: when the motion detector reports a candidate, run the model again on a
+# magnified crop around it. Distant drones gain pixels and become detectable, while the
+# whole-frame pass keeps false positives low because crops only exist where something moved.
+ROI_ZOOM = os.environ.get("SKYWATCH_ROI_ZOOM", "1") not in {"0", "false", "False", "no"}
+ROI_CONFIDENCE = max(0.0, float(os.environ.get("SKYWATCH_ROI_CONFIDENCE", "0.40")))
+ROI_MARGIN = max(0.0, float(os.environ.get("SKYWATCH_ROI_MARGIN", "0.75")))
+ROI_MIN_PIXELS = max(32, int(os.environ.get("SKYWATCH_ROI_MIN_PIXELS", "48")))
+# A drone seen through a zoom crop is small relative to the crop. If the model paints most of
+# the crop it has latched onto a person, hand, or background object, which is exactly the
+# false-positive mode zooming in creates, so such boxes are dropped.
+ROI_MAX_AREA_FRAC = min(1.0, max(0.01, float(os.environ.get("SKYWATCH_ROI_MAX_AREA_FRAC", "0.20"))))
+# Horizontal-flip test-time augmentation: run each inference twice and fuse the boxes.
+TTA = os.environ.get("SKYWATCH_TTA", "0") not in {"0", "false", "False", "no"}
 START_CONFIDENCE = max(0.0, float(os.environ.get("SKYWATCH_START_CONFIDENCE", "0.20")))
 STATIC_CONFIDENCE = max(0.0, float(os.environ.get("SKYWATCH_STATIC_CONFIDENCE", "0.60")))
 CONFIRM_HITS = max(1, int(os.environ.get("SKYWATCH_CONFIRM_HITS", "2")))
@@ -223,28 +236,62 @@ class DroneDetector:
     def _infer(self, frame):
         height, width = frame.shape[:2]
         square, scale, left, top = letterbox(frame, self.size)
-        self.net.setInput(cv2.dnn.blobFromImage(square, 1/255.0, (self.size, self.size),
-                                                swapRB=True, crop=False))
-        output = self.net.forward(self.output_names)[0]
-        candidates = decode(output, DETECTION_FLOOR)
-        mapped = []
-        for (x1, y1, x2, y2), score, _ in candidates:
-            x1 = float(np.clip((x1-left)/scale, 0, width-1))
-            y1 = float(np.clip((y1-top)/scale, 0, height-1))
-            x2 = float(np.clip((x2-left)/scale, 0, width-1))
-            y2 = float(np.clip((y2-top)/scale, 0, height-1))
-            box_width, box_height = x2-x1, y2-y1
-            if box_width < MIN_BOX_PIXELS or box_height < MIN_BOX_PIXELS:
-                continue
-            pad_x, pad_y = box_width*BOX_PADDING, box_height*BOX_PADDING
-            mapped.append(([
-                int(max(0, x1-pad_x)), int(max(0, y1-pad_y)),
-                int(min(width-1, x2+pad_x))-int(max(0, x1-pad_x)),
-                int(min(height-1, y2+pad_y))-int(max(0, y1-pad_y)),
-            ], score))
+
+        def forward(image):
+            self.net.setInput(cv2.dnn.blobFromImage(image, 1/255.0, (self.size, self.size),
+                                                    swapRB=True, crop=False))
+            return decode(self.net.forward(self.output_names)[0], DETECTION_FLOOR)
+
+        def map_candidates(candidates, mirror=False):
+            mapped = []
+            for (x1, y1, x2, y2), score, _ in candidates:
+                if mirror:
+                    x1, x2 = self.size-x2, self.size-x1
+                x1 = float(np.clip((x1-left)/scale, 0, width-1))
+                y1 = float(np.clip((y1-top)/scale, 0, height-1))
+                x2 = float(np.clip((x2-left)/scale, 0, width-1))
+                y2 = float(np.clip((y2-top)/scale, 0, height-1))
+                box_width, box_height = x2-x1, y2-y1
+                if box_width < MIN_BOX_PIXELS or box_height < MIN_BOX_PIXELS:
+                    continue
+                pad_x, pad_y = box_width*BOX_PADDING, box_height*BOX_PADDING
+                mapped.append(([
+                    int(max(0, x1-pad_x)), int(max(0, y1-pad_y)),
+                    int(min(width-1, x2+pad_x))-int(max(0, x1-pad_x)),
+                    int(min(height-1, y2+pad_y))-int(max(0, y1-pad_y)),
+                ], score))
+            return mapped
+
+        mapped = map_candidates(forward(square))
+        # Optional test-time augmentation: a second horizontally mirrored pass recovers
+        # drones the model misses in one orientation. It doubles inference cost, so it is
+        # opt-in and fused with the normal pass before NMS.
+        if TTA:
+            mapped += map_candidates(forward(cv2.flip(square, 1)), mirror=True)
         return mapped
 
-    def detect(self, frame):
+    @staticmethod
+    def _crops(frame, rois):
+        """Expand motion candidates into overlapping zoom crops, biggest first."""
+        height, width = frame.shape[:2]
+        crops = []
+        for roi in rois:
+            box = roi.box if hasattr(roi, "box") else roi
+            x, y, box_width, box_height = box
+            margin_x, margin_y = box_width*ROI_MARGIN, box_height*ROI_MARGIN
+            x0 = int(max(0, x-margin_x))
+            y0 = int(max(0, y-margin_y))
+            x1 = int(min(width, x+box_width+margin_x))
+            y1 = int(min(height, y+box_height+margin_y))
+            if x1-x0 < ROI_MIN_PIXELS or y1-y0 < ROI_MIN_PIXELS:
+                continue
+            if any(_iou((x0, y0, x1-x0, y1-y0), (crop[0], crop[1], crop[2]-crop[0], crop[3]-crop[1])) > .8
+                   for crop in crops):
+                continue
+            crops.append((x0, y0, x1, y1))
+        return crops[:2]
+
+    def detect(self, frame, rois=()):
         height, width = frame.shape[:2]
         mapped = []
         if self.tiles >= 2:
@@ -261,6 +308,17 @@ class DroneDetector:
                         mapped.append(([box[0]+x0, box[1]+y0, box[2], box[3]], score))
         else:
             mapped = self._infer(frame)
+        # Motion-gated zoom passes are only trusted above a higher threshold, so a busy
+        # background cannot convert every moving blob into a drone box.
+        if ROI_ZOOM and rois:
+            for x0, y0, x1, y1 in self._crops(frame, rois):
+                crop_area = max(1, (x1-x0)*(y1-y0))
+                for box, score in self._infer(frame[y0:y1, x0:x1]):
+                    if score < ROI_CONFIDENCE:
+                        continue
+                    if box[2]*box[3] > ROI_MAX_AREA_FRAC*crop_area:
+                        continue
+                    mapped.append(([box[0]+x0, box[1]+y0, box[2], box[3]], score))
         fused = [item for item in fuse_boxes(mapped) if item[1] >= CONFIDENCE_THRESHOLD]
         if not fused:
             return []

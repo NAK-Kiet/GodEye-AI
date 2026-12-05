@@ -103,17 +103,17 @@ def main() -> None:
                  if image.resolve() not in priority_paths]
     rng.shuffle(negatives)
     added = {'train': 0, 'val': 0}
-    cursor = 0
+    used_negatives = 0
     for split, want in (('train', args.neg_train), ('val', args.neg_val)):
         if not want:
             continue
         if split == 'train':
             selected = priority[:want]
             selected += negatives[:max(0, want-len(selected))]
-            cursor = len(selected)-len(priority) if len(selected) > len(priority) else 0
+            used_negatives = max(0, len(selected)-len(priority))
         else:
-            selected = negatives[cursor:cursor+want]
-            cursor += len(selected)
+            selected = negatives[used_negatives:used_negatives+want]
+            used_negatives += len(selected)
         for index, image in enumerate(selected):
             digest = hashlib.sha1(str(image).encode('utf-8')).hexdigest()[:12]
             name = f'neg-{split}-{index:05d}-{digest}{image.suffix.lower()}'
