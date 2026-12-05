@@ -37,6 +37,16 @@ The CUDA wheel is only required for training. Evaluation and export also work on
 Downloads are resumable and land in `training/data_download/`; extraction goes to
 `training/data/`. Both folders are git-ignored.
 
+## One-command experiment
+
+```powershell
+.\training\run_experiment.ps1 -Subset 6000 -Epochs 12 -Batch 8 -Imgsz 640
+```
+
+This downloads the test archive if needed, builds a subset and fresh split, evaluates the 480 and
+640 baselines on the held-out split, fine-tunes the 640 checkpoint, exports ONNX into `models/`, and
+evaluates the export. Use `-SkipBaseline` or `-SkipDownload` to shorten a rerun.
+
 ## Prepare
 
 ```powershell
@@ -70,6 +80,50 @@ generalization score.
 The 640 export was more confident when it fired but detected fewer frames, so the live default
 stayed on the 480 model. Re-evaluate on `test.tar` before changing the default.
 
+## Held-out experiment on December 4, 2026
+
+`test.tar` (1,886,341,120 bytes) was downloaded and extracted: 21,660 images, 21,660 labels, and
+22,464 boxes. To keep the first pass short, a 6,000-image subset was re-split 4,200/900/900 and all
+numbers below are on that 900-image held-out slice, not the full official test set.
+
+The experiment started from `drone-yolo11n-fresh-640.pt` and trained for 12 epochs at 640 with
+`lr0 0.003`, batch 16, on an RTX 4080 Laptop GPU. The best checkpoint was exported at both 480 and
+640. Then 228 deduplicated room-scene frames from `runtime/diag*` were added as empty-label hard
+negatives and the model was trained for 4 more epochs at `lr0 0.001`; the 480 hard-negative export
+replaced `models/drone-yolo11n-finetuned-480.onnx`. A launcher retest still found one static
+false-positive lock at the top-right of the room view, so another 150 deduplicated frames from
+`runtime/diag-run6` through `runtime/diag-run9` were added as empty-label negatives and the model was
+trained for 4 more epochs at `lr0 0.0008`. The final exports are used below.
+
+| Model | Input | Precision | Recall | mAP50 | mAP50-95 |
+| --- | --- | --- | --- | --- | --- |
+| baseline `drone-yolo11n-480.onnx` | 480 | 0.462 | 0.206 | 0.172 | 0.067 |
+| baseline `yolo11n-drone-640.onnx` | 640 | 0.376 | 0.203 | 0.169 | 0.0585 |
+| fine-tuned, no negatives | 480 | 0.933 | 0.874 | 0.911 | 0.585 |
+| fine-tuned, no negatives | 640 | 0.925 | 0.890 | 0.925 | 0.594 |
+| fine-tuned + 228 hard negatives | 480 | 0.933 | 0.874 | 0.911 | 0.585 |
+| fine-tuned + 378 hard negatives | 480 | 0.937 | 0.869 | 0.910 | 0.588 |
+| fine-tuned + 378 hard negatives | 640 | 0.936 | 0.883 | 0.921 | 0.599 |
+
+Clip detection rates for the final fine-tuned models (60 sampled frames per clip):
+
+| Clip | Fine-tuned 480 | Fine-tuned 640 |
+| --- | --- | --- |
+| indoor | 86.7% | 95.0% |
+| short | 100% | 100% |
+| outdoor | 90.0% | 88.3% |
+
+The final 480 and 640 exports were retested through `start.ps1` in the empty room. The 480 run
+produced five short `MOTION` tracks and zero model-confirmed locks; the 640 run produced no
+detections and no locks. The earlier baseline run in the same scene produced two false
+model-confirmed locks. Motion-only tracks remain visible but are not locked. These live runs used no
+publishing and are not an accuracy benchmark against a real drone.
+
+`start.ps1` now prefers `models/drone-yolo11n-finetuned-640.onnx`, then
+`models/drone-yolo11n-finetuned-480.onnx`, and otherwise uses the setup-downloaded 480 baseline.
+Pass `-Model <path>` to select a different file. The exported
+ONNX files are git-ignored and remain local because the training data license is non-commercial.
+
 ## Evaluate
 
 ```powershell
@@ -86,8 +140,9 @@ Metrics are written to `training/runs/<model>-<split>.json`.
 ```
 
 The exported file is copied to `models/drone-yolo11n-finetuned-640.onnx`. Point the live pipeline at
-it with `recognize.py --model models\drone-yolo11n-finetuned-640.onnx` after matching the detector
-input size.
+it with `.\start.ps1 -Model models\drone-yolo11n-finetuned-640.onnx`, or call
+`recognize.py --model models\drone-yolo11n-finetuned-640.onnx` directly. The detector reads the
+480/640 input size from the filename, so keep that suffix.
 
 ## Why accuracy can still be low on a webcam
 

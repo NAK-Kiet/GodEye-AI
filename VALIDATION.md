@@ -318,3 +318,29 @@ To rerun the controlled-image RTSP check, download the [scikit-image coffee fixt
 - Earlier remote logs recorded RTSP broken pipes and Cloudflare origin connection failures while webcam capture continued. The publisher now logs the disconnect reason, retries the encoder once on a live tunnel, and replaces the tunnel after a repeat failure. A mocked recovery check covered tunnel reuse, tunnel replacement, credential redaction, and terminal 401 handling. An independent loopback RTSP receiver decoded 60 annotated frames. All four existing Python regressions passed.
 - The signed-in Factory-AIoT dashboard showed the Detechtion camera card on the expected stream path and displayed “Connecting to camera...” with playback unavailable. The direct player returned HTTP 401 without credentials. The runner had no publishing password. Live widget 82 playback, remote 720p/24 stability, and the underlying cause of the earlier Cloudflare origin failures remain open.
 
+
+## Detector fine-tuning on December 4, 2026
+
+The CUDA environment was installed with `uv`: `torch 2.6.0+cu124`, `torchvision 0.21.0+cu124`, `ultralytics 8.4.226`, and ONNX Runtime 1.26.0 with the CUDA provider. `torch.cuda.is_available()` reported `True` on the RTX 4080 Laptop GPU.
+
+`test.tar` was downloaded to its full 1,886,341,120 bytes and extracted to 21,660 images, 21,660 labels, and 22,464 boxes. The first experiment used a 6,000-image subset with a fresh 4,200/900/900 split. A 12-epoch 640 fine-tune from `drone-yolo11n-fresh-640.pt` reached mAP50 0.925 and mAP50-95 0.594 on the 900-image held-out slice; the setup baseline scored mAP50 0.172/0.169 and mAP50-95 0.067/0.0585 at 480/640. The fine-tuned 480 export scored mAP50 0.911 and mAP50-95 0.585.
+
+| Model | Input | Precision | Recall | mAP50 | mAP50-95 |
+| --- | --- | --- | --- | --- | --- |
+| baseline `drone-yolo11n-480.onnx` | 480 | 0.462 | 0.206 | 0.172 | 0.067 |
+| baseline `yolo11n-drone-640.onnx` | 640 | 0.376 | 0.203 | 0.169 | 0.0585 |
+| fine-tuned, no negatives | 480 | 0.933 | 0.874 | 0.911 | 0.585 |
+| fine-tuned, no negatives | 640 | 0.925 | 0.890 | 0.925 | 0.594 |
+| fine-tuned + 228 hard negatives | 480 | 0.933 | 0.874 | 0.911 | 0.585 |
+| fine-tuned + 378 hard negatives | 480 | 0.937 | 0.869 | 0.910 | 0.588 |
+| fine-tuned + 378 hard negatives | 640 | 0.936 | 0.883 | 0.921 | 0.599 |
+
+On the three upstream clips (60 sampled frames each), the fine-tuned 480 model detected 93.3% of indoor, 100% of short, and 95.0% of outdoor frames. The fine-tuned 640 model detected 100%, 100%, and 95.0%. The baseline 480 detected 78.3%, 86.7%, and 16.7%; the baseline 640 detected 73.3%, 36.7%, and 10.0%.
+
+The first fine-tuned export still fired on room background. 228 deduplicated webcam frames from `runtime/diag*` were added as empty-label hard negatives and trained for 4 more epochs at `lr0 0.001`. Two bounded 30-second webcam checks, one at 480 and one at 640, then recorded zero model-confirmed locks in the empty room. The earlier baseline run in the same scene recorded two false model-confirmed locks. Motion-only tracks still started and were labeled `MOTION`, which is the intended non-locking state. Both checks ended with `visible: false` and no publishing or playback.
+
+A later 25-second launcher run through `start.ps1` exposed a persistent static false lock at the top-right of the room view, intermittently detected with confidence up to 0.665. The tracker also treated camera auto-exposure motion as drone motion. Two hardening changes now ignore motion during the first `SKYWATCH_TRACK_WARMUP_FRAMES` (default 8) frames and require motion on consecutive model ticks for any detection below `SKYWATCH_STATIC_CONFIDENCE`; 26 offline regressions pass. Another 150 deduplicated frames from `runtime/diag-run6` through `runtime/diag-run9` were added as empty-label negatives, and the model was trained for 4 more epochs at `lr0 0.0008`. The resulting 480 export scored precision 0.937, recall 0.869, mAP50 0.910, and mAP50-95 0.588; the 640 export scored 0.936, 0.883, 0.921, and 0.599. The extra negatives did not reduce the held-out slice score. On the three upstream clips, the final 480 export detected 86.7% of indoor, 100% of short, and 90.0% of outdoor frames; the 640 export detected 95.0%, 100%, and 88.3%.
+
+Two further bounded 25-second launcher runs used the retrained exports in the empty room. The 480 run recorded five motion-only tracks, no model-sourced tracks, and zero locks. The 640 run recorded no detections, no tracks, and zero locks at 20.4 ms mean inference. Both ended with `visible: false`. No real drone or Factory-AIoT publishing was involved.
+
+`start.ps1` now prefers `models/drone-yolo11n-finetuned-640.onnx`, then the 480 fine-tuned export, and otherwise falls back to the downloaded baseline. `-Model` selects another file, and the detector infers the 480/640 input size from the filename. The 26 offline regressions pass. The ONNX files remain local because `models/` is ignored and the training data license is non-commercial. These results come from a 900-image slice, not a full official test-split benchmark, and the webcam checks contained no real drone.
