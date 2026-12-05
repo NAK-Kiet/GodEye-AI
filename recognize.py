@@ -23,7 +23,7 @@ import psutil
 import camera
 from skywatch_config import ROOT, RUNTIME
 from stream_tools import Progress, write_bytes, write_json
-from vision import DroneDetector, DroneTracker, MotionDetector, annotate
+from vision import DroneDetector, DroneSwarmTracker, DroneTracker, MotionDetector, annotate
 
 WIDTH, HEIGHT = map(int, camera.VIDEO_SIZE.split("x"))
 TELEMETRY = RUNTIME / "vision.json"
@@ -36,6 +36,114 @@ DIAGNOSTICS = RUNTIME / "diag"
 DIAGNOSTIC_FRAMES = 60
 DIAGNOSTIC_INTERVAL = .5
 DIAGNOSTIC_DETECTIONS = 40
+DETECTIONS = RUNTIME / "detections"
+CLIP_FPS = max(2, int(os.environ.get("SKYWATCH_CLIP_FPS", "12")))
+CLIP_SECONDS = max(1, int(os.environ.get("SKYWATCH_CLIP_SECONDS", "3")))
+CLIP_LIMIT = max(4, int(os.environ.get("SKYWATCH_CLIP_LIMIT", "120")))
+
+
+class DetectionRecorder:
+    """Keep a short rolling video buffer and save a snapshot + clip on every fresh lock.
+
+    A lock is an event worth reviewing, so each one writes an annotated JPEG, a three-second
+    MP4 ending at the lock, and a JSON line in ``runtime/detections/history.jsonl``. Bounded
+    history keeps the folder from growing without limit.
+    """
+
+    def __init__(self, directory=DETECTIONS):
+        self.directory = directory
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self.buffer = deque(maxlen=CLIP_FPS*CLIP_SECONDS)
+        self.last_add = 0.0
+        self.locked = set()
+        self.recent = deque(maxlen=8)
+        self.last_prune = 0.0
+        self.clips = []
+
+    def add(self, frame, now):
+        if now-self.last_add < 1/CLIP_FPS:
+            return
+        self.last_add = now
+        height, width = frame.shape[:2]
+        scale = min(1.0, 640/max(width, 1))
+        self.buffer.append(cv2.resize(frame, (max(2, round(width*scale)),
+                                              max(2, round(height*scale))),
+                                      interpolation=cv2.INTER_AREA))
+
+    def _write_clip(self, frames, path):
+        height, width = frames[0].shape[:2]
+        writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"),
+                                 CLIP_FPS, (width, height))
+        if not writer.isOpened():
+            return
+        for image in frames:
+            writer.write(image)
+        writer.release()
+
+    def _history(self, record):
+        path = self.directory / "history.jsonl"
+        try:
+            if path.exists() and path.stat().st_size > 2_000_000:
+                path.replace(self.directory / "history.1.jsonl")
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record)+"\n")
+        except OSError:
+            return
+        self.recent.append(record)
+
+    def _prune(self, now):
+        if now-self.last_prune < 30:
+            return
+        self.last_prune = now
+        files = sorted(path for path in self.directory.glob("lock-*") if path.is_file())
+        for old in files[:-CLIP_LIMIT]:
+            old.unlink(missing_ok=True)
+
+    def observe(self, frame, now, drones):
+        active = {drone["id"] for drone in drones if drone.get("locked")}
+        saved = False
+        for drone in drones:
+            if not drone.get("locked") or drone["id"] in self.locked:
+                continue
+            identifier = drone["id"]
+            self.locked.add(identifier)
+            stamp = datetime.now(timezone.utc)
+            stem = f"lock-{stamp.strftime('%Y%m%dT%H%M%S')}-{identifier}"
+            record = {"at": stamp.isoformat(timespec="seconds"), "event": "lock",
+                      "id": identifier, "confidence": drone.get("confidence"),
+                      "box": drone.get("box"), "bearing_deg": drone.get("bearing_deg"),
+                      "size_frac": drone.get("size_frac"),
+                      "snapshot": f"{stem}.jpg", "clip": f"{stem}.mp4"}
+            try:
+                cv2.imwrite(str(self.directory / record["snapshot"]), frame)
+            except cv2.error:
+                record["snapshot"] = None
+            frames = list(self.buffer)
+            if len(frames) >= 2:
+                writer = threading.Thread(target=self._write_clip,
+                                          args=(frames, self.directory / record["clip"]),
+                                          daemon=True)
+                writer.start()
+                self.clips.append(writer)
+            else:
+                record["clip"] = None
+            self._history(record)
+            saved = True
+            camera.log("DRONE", f"Locked drone #{identifier} "
+                                f"({(drone.get('confidence') or 0)*100:.0f}%) "
+                                f"bearing {drone.get('bearing_deg')} deg")
+        for identifier in self.locked-active:
+            self.locked.discard(identifier)
+            self._history({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                           "event": "unlock", "id": identifier})
+            saved = True
+        self.clips = [clip for clip in self.clips if clip.is_alive()]
+        if saved:
+            self._prune(now)
+
+    def history(self):
+        return list(self.recent)
+
 
 
 class Diagnostics:
@@ -385,6 +493,12 @@ def run(detector, publish, seconds, fps_target=WORKSHOP_FPS, benchmark_only=Fals
             if detector is not None else None)
     report_path = RUNTIME / f"camera-720p-{fps_target}.json" if benchmark_only else TELEMETRY
     preview_writer = None if benchmark_only else LatestWriter(write_preview)
+    recorder = None
+    if detector is not None and not benchmark_only:
+        try:
+            recorder = DetectionRecorder()
+        except OSError:
+            camera.log("WARNING", "Optional detection recorder unavailable")
     resource_samples = []
     previous_cpu = {}
     previous_cpu_at = None
@@ -411,7 +525,7 @@ def run(detector, publish, seconds, fps_target=WORKSHOP_FPS, benchmark_only=Fals
                 frames = deque()
                 detections = []
                 fresh_detections = []
-                tracker = DroneTracker()
+                tracker = DroneSwarmTracker()
                 motion_detector = MotionDetector()
                 diagnostics = None
                 if detector is not None and not benchmark_only:
@@ -474,6 +588,13 @@ def run(detector, publish, seconds, fps_target=WORKSHOP_FPS, benchmark_only=Fals
                     annotated = annotate(frame.copy(), visible, fps, mode,
                                          inference_ms is not None if pool is not None else None,
                                          locked=track_state.get("locked", False))
+                    if recorder is not None:
+                        try:
+                            recorder.add(annotated, now)
+                            recorder.observe(annotated, now, track_state.get("drones", []))
+                        except (OSError, cv2.error):
+                            recorder = None
+                            camera.log("WARNING", "Optional detection recorder stopped")
                     encoder_writer = writer or state.writer
                     if encoder_writer is not None:
                         encoder_writer.submit(annotated, captured_at)
@@ -515,6 +636,8 @@ def run(detector, publish, seconds, fps_target=WORKSHOP_FPS, benchmark_only=Fals
                             "uptime_seconds": round(now-started),
                             "detections": [item.label for item in visible],
                             "drone": track_state,
+                            "drones": track_state.get("drones", []),
+                            "detection_history": recorder.history() if recorder else [],
                             "encoder": (state.progress.fields if state.progress
                                         else progress.fields if encoder is not None else {}),
                             "resources": resource_samples,

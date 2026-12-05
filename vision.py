@@ -70,6 +70,20 @@ GREEN = (70, 220, 90)
 LABEL = "DRONE"
 MOTION_LABEL = "MOTION"
 TRACK_WARMUP_FRAMES = max(0, int(os.environ.get("SKYWATCH_TRACK_WARMUP_FRAMES", "8")))
+# Temporal verification: a candidate confirmed over several model ticks must also span at
+# least this much wall-clock time, so one lucky pair of frames cannot lock a track.
+VERIFY_SPAN = max(0.0, float(os.environ.get("SKYWATCH_VERIFY_SPAN", "0.08")))
+# Whole-camera motion compensation. Background subtraction and the motion gate compare frames;
+# when the camera pans, the whole scene moves and would otherwise look like a drone. Estimating
+# and removing the global shift keeps only object motion.
+CAMERA_MOTION = os.environ.get("SKYWATCH_CAMERA_MOTION", "1") not in {"0", "false", "False", "no"}
+CAMERA_MOTION_MIN_INLIERS = max(4, int(os.environ.get("SKYWATCH_CAMERA_MOTION_MIN_INLIERS", "10")))
+CAMERA_MOTION_CELLS = max(1, int(os.environ.get("SKYWATCH_CAMERA_MOTION_CELLS", "3")))
+CAMERA_MOTION_MAX = max(0.02, float(os.environ.get("SKYWATCH_CAMERA_MOTION_MAX", "0.25")))
+SWARM_HISTORY_BONUS = max(0.0, float(os.environ.get("SKYWATCH_SWARM_HISTORY_BONUS", "0.4")))
+# Horizontal field of view used to report an approximate bearing. It is an estimate, not a
+# calibrated measurement, so consumers should treat it as a relative direction.
+HORIZONTAL_FOV = max(1.0, float(os.environ.get("SKYWATCH_HFOV_DEG", "70")))
 
 
 @dataclass(frozen=True)
@@ -78,6 +92,8 @@ class Detection:
     label: str
     confidence: float
     source: str = "model"
+    track: int = 0
+    locked: bool = False
 
 
 def _iou(first, second):
@@ -143,6 +159,82 @@ def grow_box(box, scale=BOX_GROW, width=None, height=None):
     return left, top, grown_width, grown_height
 
 
+def estimate_camera_shift(previous, current, max_fraction=CAMERA_MOTION_MAX):
+    """Estimate whole-camera translation between two grayscale frames.
+
+    Returns ``(dx, dy)`` in current-frame pixels, or ``(0, 0)`` when the scene does not
+    supply enough consistent, spread-out background features. Requiring inliers across
+    several image regions prevents a single moving object from being mistaken for camera
+    motion, which would hide a real drone.
+    """
+    if previous is None or current is None or previous.shape != current.shape:
+        return 0.0, 0.0
+    height, width = current.shape[:2]
+    small_previous, small_current = previous, current
+    if width > 320:
+        scale = 320/width
+        size = (320, max(32, round(height*scale)))
+        small_previous = cv2.resize(previous, size, interpolation=cv2.INTER_AREA)
+        small_current = cv2.resize(current, size, interpolation=cv2.INTER_AREA)
+    points = cv2.goodFeaturesToTrack(small_previous, maxCorners=120, qualityLevel=.01,
+                                     minDistance=8, blockSize=7)
+    if points is None or len(points) < CAMERA_MOTION_MIN_INLIERS:
+        return 0.0, 0.0
+    following, status, _ = cv2.calcOpticalFlowPyrLK(
+        small_previous, small_current, points, None, winSize=(21, 21), maxLevel=3,
+        criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 20, .01))
+    if following is None or status is None:
+        return 0.0, 0.0
+    good = status.reshape(-1).astype(bool)
+    if good.sum() < CAMERA_MOTION_MIN_INLIERS:
+        return 0.0, 0.0
+    old = points.reshape(-1, 2)[good]
+    delta = np.median(following.reshape(-1, 2)[good]-old, axis=0)
+    small_height, small_width = small_current.shape[:2]
+    if (abs(delta[0]) > small_width*max_fraction
+            or abs(delta[1]) > small_height*max_fraction):
+        return 0.0, 0.0
+    error = np.linalg.norm((following.reshape(-1, 2)[good]-old)-delta, axis=1)
+    inliers = error <= 2.0
+    if inliers.sum() < CAMERA_MOTION_MIN_INLIERS:
+        return 0.0, 0.0
+    cells = {(int(np.clip(point[0]/(small_width/3), 0, 2)),
+              int(np.clip(point[1]/(small_height/3), 0, 2)))
+             for point in old[inliers]}
+    if len(cells) < CAMERA_MOTION_CELLS:
+        return 0.0, 0.0
+    return (float(delta[0]*width/small_width), float(delta[1]*height/small_height))
+
+
+def appearance_histogram(frame, box):
+    """Compact HSV histogram used to keep a locked box on the same drone."""
+    height, width = frame.shape[:2]
+    x, y, box_width, box_height = (int(round(value)) for value in box)
+    x0, y0 = max(0, x), max(0, y)
+    x1, y1 = min(width, x+box_width), min(height, y+box_height)
+    if x1-x0 < 4 or y1-y0 < 4:
+        return None
+    hsv = cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+    histogram = cv2.calcHist([hsv], [0, 1], None, [12, 8], [0, 180, 0, 256])
+    cv2.normalize(histogram, histogram, 0, 1, cv2.NORM_MINMAX)
+    return histogram
+
+
+def histogram_similarity(first, second):
+    if first is None or second is None:
+        return 0.0
+    return max(0.0, float(cv2.compareHist(first, second, cv2.HISTCMP_CORREL)))
+
+
+def bearing_degrees(box, width, fov=HORIZONTAL_FOV):
+    center = box[0]+box[2]/2
+    return round((center-width/2)/max(width/2, 1)*fov/2, 1)
+
+
+def size_fraction(box, width, height):
+    return round(box[2]*box[3]/max(width*height, 1), 5)
+
+
 class MotionDetector:
     """Find moving blobs as fallback DRONE candidates when the model misses."""
 
@@ -151,13 +243,51 @@ class MotionDetector:
         self.background = cv2.createBackgroundSubtractorMOG2(
             history=MOTION_HISTORY, varThreshold=MOTION_VAR, detectShadows=False)
         self.frames = 0
+        self.stable_previous = None
+        self.camera_shift = (0.0, 0.0)
+
+    def _reset_anchor(self, gray):
+        self.background = cv2.createBackgroundSubtractorMOG2(
+            history=MOTION_HISTORY, varThreshold=MOTION_VAR, detectShadows=False)
+        self.stable_previous = gray
+        self.camera_shift = (0.0, 0.0)
 
     def update(self, frame):
         if not MOTION_ENABLED:
             return []
         small = cv2.resize(frame, (self.width, self.height), interpolation=cv2.INTER_AREA)
         gray = cv2.GaussianBlur(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), (5, 5), 0)
-        mask = self.background.apply(gray)
+        shift = (estimate_camera_shift(self.stable_previous, gray)
+                 if CAMERA_MOTION and self.stable_previous is not None else (0.0, 0.0))
+        stable = gray
+        if shift != (0.0, 0.0):
+            if (abs(shift[0]) > self.width*CAMERA_MOTION_MAX
+                    or abs(shift[1]) > self.height*CAMERA_MOTION_MAX):
+                # The overlap with the anchored view is nearly gone; re-anchor instead of
+                # accumulating border padding forever.
+                self._reset_anchor(gray)
+                shift = (0.0, 0.0)
+            else:
+                matrix = np.float32([[1, 0, -shift[0]], [0, 1, -shift[1]]])
+                stable = cv2.warpAffine(gray, matrix, (self.width, self.height),
+                                        flags=cv2.INTER_LINEAR,
+                                        borderMode=cv2.BORDER_REPLICATE)
+                self.camera_shift = shift
+        if stable is not gray:
+            self.stable_previous = stable
+        else:
+            self.stable_previous = gray
+            self.camera_shift = (0.0, 0.0)
+        mask = self.background.apply(stable)
+        if shift != (0.0, 0.0):
+            # Warping reveals padded or newly entered pixels at the borders. They are not
+            # object motion, so blank a margin proportional to the camera shift.
+            margin_x = int(abs(shift[0]))+4
+            margin_y = int(abs(shift[1]))+4
+            mask[:margin_y, :] = 0
+            mask[-margin_y:, :] = 0
+            mask[:, :margin_x] = 0
+            mask[:, -margin_x:] = 0
         self.frames += 1
         if self.frames <= MOTION_WARMUP:
             return []
@@ -175,13 +305,17 @@ class MotionDetector:
             aspect = width/max(height, 1)
             if aspect < MOTION_ASPECT_MIN or aspect > MOTION_ASPECT_MAX:
                 continue
-            box = grow_box((x*scale_x, y*scale_y, width*scale_x, height*scale_y),
+            # Boxes are found in stabilized coordinates; add the camera shift back so they
+            # line up with the frame that is actually being published.
+            box = grow_box(((x+shift[0])*scale_x, (y+shift[1])*scale_y,
+                            width*scale_x, height*scale_y),
                            BOX_GROW, frame.shape[1], frame.shape[0])
             box = tuple(int(round(value)) for value in box)
             if box[2] < 12 or box[3] < 12:
                 continue
             detections.append(Detection(box, MOTION_LABEL, MOTION_CONFIDENCE, "motion"))
         return detections
+
 
 
 def letterbox(frame, size):
@@ -381,6 +515,12 @@ class DroneTracker:
         self.previous_gray = None
         self.points = None
         self.last_at = None
+        self.candidate_first_at = 0.0
+        self.camera_previous = None
+        self.camera_shift = (0.0, 0.0)
+        self._motion_previous = None
+        self._motion_current = None
+        self._motion_scale = (1.0, 1.0)
         self._clear_candidate()
 
     def _clear_candidate(self):
@@ -389,11 +529,17 @@ class DroneTracker:
         self.candidate_hits = 0
         self.candidate_motion = 0
         self.candidate_at = 0.0
+        self.candidate_first_at = 0.0
 
-    def _motion(self, current, box):
-        if self.previous_gray is None or current.shape != self.previous_gray.shape:
+    def _motion(self, box):
+        previous, current = self._motion_previous, self._motion_current
+        if previous is None or current is None:
             return 0.0
+        scale_x, scale_y = self._motion_scale
+        shift_x, shift_y = self.camera_shift
         x, y, width, height = box
+        x, y = (x-shift_x)*scale_x, (y-shift_y)*scale_y
+        width, height = width*scale_x, height*scale_y
         margin_x, margin_y = width*.4, height*.4
         x0 = int(max(0, x-margin_x))
         y0 = int(max(0, y-margin_y))
@@ -401,7 +547,7 @@ class DroneTracker:
         y1 = int(min(current.shape[0], y+height+margin_y))
         if x1 <= x0 or y1 <= y0:
             return 0.0
-        difference = cv2.absdiff(current[y0:y1, x0:x1], self.previous_gray[y0:y1, x0:x1])
+        difference = cv2.absdiff(current[y0:y1, x0:x1], previous[y0:y1, x0:x1])
         return float(np.count_nonzero(difference > self.motion_diff))/difference.size
 
     @staticmethod
@@ -551,6 +697,24 @@ class DroneTracker:
 
     def update(self, frame, detections, now):
         current = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        small = cv2.resize(current, (MOTION_WIDTH, MOTION_HEIGHT), interpolation=cv2.INTER_AREA)
+        shift = (estimate_camera_shift(self.camera_previous, small)
+                 if CAMERA_MOTION and self.camera_previous is not None else (0.0, 0.0))
+        stable = small
+        if shift != (0.0, 0.0):
+            if (abs(shift[0]) > MOTION_WIDTH*CAMERA_MOTION_MAX
+                    or abs(shift[1]) > MOTION_HEIGHT*CAMERA_MOTION_MAX):
+                stable, shift = small, (0.0, 0.0)
+            else:
+                matrix = np.float32([[1, 0, -shift[0]], [0, 1, -shift[1]]])
+                stable = cv2.warpAffine(small, matrix, (MOTION_WIDTH, MOTION_HEIGHT),
+                                        flags=cv2.INTER_LINEAR,
+                                        borderMode=cv2.BORDER_REPLICATE)
+        self.camera_previous = stable
+        self.camera_shift = shift
+        self._motion_previous = self._motion_current
+        self._motion_current = stable
+        self._motion_scale = (frame.shape[1]/MOTION_WIDTH, frame.shape[0]/MOTION_HEIGHT)
         dt = 0.0 if self.last_at is None else float(np.clip(now-self.last_at, 0.0, .5))
         self.frames_seen += 1
         if self.position is None:
@@ -561,7 +725,7 @@ class DroneTracker:
                 return []
             warmed = self.frames_seen > self.warmup_frames
             moving = best.source == "motion" or (
-                warmed and self._motion(current, best.box) >= self.motion_min)
+                warmed and self._motion(best.box) >= self.motion_min)
             required = self.start_confidence if moving else self.static_confidence
             if best.confidence < required:
                 self.previous_gray, self.last_at = current, now
@@ -574,6 +738,7 @@ class DroneTracker:
             else:
                 self.candidate_hits = 1
                 self.candidate_motion = 1 if moving else 0
+                self.candidate_first_at = now
             self.candidate_box = best.box
             self.candidate_confidence = best.confidence
             self.candidate_at = now
@@ -581,7 +746,9 @@ class DroneTracker:
                              if best.source == "motion" else self.confirm_hits)
             motion_ok = (self.candidate_motion >= self.confirm_hits
                          or best.confidence >= self.static_confidence)
-            if (self.candidate_hits < required_hits
+            span_ok = (self.confirm_hits <= 1
+                       or now-self.candidate_first_at >= VERIFY_SPAN)
+            if (self.candidate_hits < required_hits or not span_ok
                     or (self.confirm_hits > 1 and not motion_ok)):
                 self.previous_gray, self.last_at = current, now
                 return []
@@ -682,14 +849,208 @@ class DroneTracker:
                 "box": [round(value) for value in self.track.box]}
 
 
+@dataclass
+class _SwarmCandidate:
+    box: tuple
+    confidence: float
+    source: str
+    hits: int
+    first_at: float
+    last_at: float
+    start_box: tuple
+
+
+@dataclass
+class _SwarmTrack:
+    identifier: int
+    tracker: DroneTracker
+    histogram: object = None
+
+
+class DroneSwarmTracker:
+    """Track several drones at once, each with its own lock, flow, and appearance memory."""
+
+    def __init__(self, **kwargs):
+        self.config = dict(kwargs)
+        self.confirm_hits = max(1, int(kwargs.get("confirm_hits", CONFIRM_HITS)))
+        self.motion_confirm_hits = max(2, int(kwargs.get("motion_confirm_hits",
+                                                           MOTION_CONFIRM_HITS)))
+        self.static_confidence = kwargs.get("static_confidence", STATIC_CONFIDENCE)
+        self.association_reach = max(1.0, kwargs.get("association_reach", ASSOCIATION_REACH))
+        self.tracks: list[_SwarmTrack] = []
+        self.candidates: list[_SwarmCandidate] = []
+        self.next_identifier = 1
+        self.frame_size = (1280, 720)
+
+    def _box(self, slot):
+        tracker = slot.tracker
+        if tracker.position is not None:
+            return tracker._to_box(tracker.position)
+        if tracker.track is not None:
+            return tracker.track.box
+        return None
+
+    def _update_candidates(self, detections, now):
+        self.candidates = [item for item in self.candidates
+                           if now-item.last_at <= CANDIDATE_MAX_AGE]
+        for detection in detections:
+            matched = next((item for item in self.candidates
+                            if DroneTracker._near(item.box, detection.box)), None)
+            if matched is None:
+                self.candidates.append(_SwarmCandidate(
+                    detection.box, detection.confidence, detection.source,
+                    1, now, now, detection.box))
+            else:
+                matched.hits += 1
+                matched.box = detection.box
+                matched.confidence = max(matched.confidence, detection.confidence)
+                matched.last_at = now
+                if detection.source != "motion":
+                    matched.source = "model"
+
+    def _seed(self, frame, candidate, now):
+        config = dict(self.config)
+        config["confirm_hits"] = 1
+        config["motion_confirm_hits"] = 1
+        tracker = DroneTracker(**config)
+        box = tuple(float(value) for value in candidate.box)
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        stable = cv2.resize(gray, (MOTION_WIDTH, MOTION_HEIGHT), interpolation=cv2.INTER_AREA)
+        tracker.position = tracker._to_center(box)
+        tracker.confirmed_size = (box[2], box[3])
+        tracker.velocity[:] = 0.0
+        tracker.track = Track(box, candidate.confidence, now, now,
+                              "model" if candidate.source != "motion" else "motion")
+        tracker.locked = candidate.source != "motion"
+        tracker.points = tracker._features(gray, box)
+        tracker.previous_gray = gray
+        tracker.last_at = now
+        tracker.frames_seen = 1
+        tracker.camera_previous = stable
+        tracker._motion_previous = stable
+        tracker._motion_current = stable
+        tracker._motion_scale = (frame.shape[1]/MOTION_WIDTH, frame.shape[0]/MOTION_HEIGHT)
+        identifier = self.next_identifier
+        self.next_identifier += 1
+        return _SwarmTrack(identifier, tracker, appearance_histogram(frame, box))
+
+    def _promote(self, frame, now, outputs):
+        ready = []
+        for candidate in self.candidates:
+            moving = candidate.source == "motion"
+            if not moving:
+                dx = candidate.box[0]-candidate.start_box[0]
+                dy = candidate.box[1]-candidate.start_box[1]
+                reach = max(3.0, .25*min(candidate.box[2], candidate.box[3]))
+                moving = dx*dx+dy*dy > reach*reach
+            required = (max(self.confirm_hits, self.motion_confirm_hits)
+                        if candidate.source == "motion" else self.confirm_hits)
+            span_ok = (self.confirm_hits <= 1
+                       or now-candidate.first_at >= VERIFY_SPAN)
+            if candidate.hits < required or not span_ok:
+                continue
+            if not moving and candidate.confidence < self.static_confidence:
+                continue
+            ready.append(candidate)
+        for candidate in ready:
+            self.candidates.remove(candidate)
+            slot = self._seed(frame, candidate, now)
+            self.tracks.append(slot)
+            state = slot.tracker.state(now)
+            if state["visible"]:
+                outputs.append(Detection(tuple(state["box"]), LABEL, state["confidence"],
+                                         "model", slot.identifier, bool(state["locked"])))
+
+    def update(self, frame, detections, now):
+        self.frame_size = (frame.shape[1], frame.shape[0])
+        detections = list(detections)
+        histograms = [appearance_histogram(frame, item.box) for item in detections]
+        pairs = []
+        for track_index, slot in enumerate(self.tracks):
+            track_box = self._box(slot)
+            if track_box is None:
+                continue
+            for detection_index, detection in enumerate(detections):
+                overlap = _iou(track_box, detection.box)
+                offset_x = ((detection.box[0]+detection.box[2]/2)
+                            -(track_box[0]+track_box[2]/2))/max(track_box[2], 1.0)
+                offset_y = ((detection.box[1]+detection.box[3]/2)
+                            -(track_box[1]+track_box[3]/2))/max(track_box[3], 1.0)
+                distance = float(np.hypot(offset_x, offset_y))
+                if overlap < .03 and distance > self.association_reach:
+                    continue
+                score = (overlap*2.0
+                         + (self.association_reach-min(distance, self.association_reach))
+                         + detection.confidence*.5
+                         + (.25 if detection.source != "motion" else 0.0)
+                         + SWARM_HISTORY_BONUS*histogram_similarity(
+                             slot.histogram, histograms[detection_index]))
+                pairs.append((score, track_index, detection_index))
+        pairs.sort(reverse=True)
+        assignment, used = {}, set()
+        for _, track_index, detection_index in pairs:
+            if track_index in assignment or detection_index in used:
+                continue
+            assignment[track_index] = detection_index
+            used.add(detection_index)
+        outputs, survivors = [], []
+        for track_index, slot in enumerate(self.tracks):
+            detection_index = assignment.get(track_index)
+            assigned = [detections[detection_index]] if detection_index is not None else []
+            slot.tracker.update(frame, assigned, now)
+            if slot.tracker.track is None:
+                continue
+            if detection_index is not None and histograms[detection_index] is not None:
+                slot.histogram = histograms[detection_index]
+            survivors.append(slot)
+            state = slot.tracker.state(now)
+            if state["visible"]:
+                outputs.append(Detection(tuple(state["box"]), LABEL, state["confidence"],
+                                         "model", slot.identifier, bool(state["locked"])))
+        self.tracks = survivors
+        unassigned = [detection for index, detection in enumerate(detections)
+                      if index not in used]
+        model_boxes = [item for item in unassigned if item.source != "motion"]
+        unassigned = [item for item in unassigned
+                      if item.source != "motion"
+                      or not any(_overlap_smaller(item.box, other.box) > .4
+                                 for other in model_boxes)]
+        self._update_candidates(unassigned, now)
+        self._promote(frame, now, outputs)
+        return outputs
+
+    def state(self, now):
+        width, height = self.frame_size
+        reports = []
+        for slot in self.tracks:
+            state = slot.tracker.state(now)
+            if not state["visible"]:
+                continue
+            box = state.get("box", [0, 0, 0, 0])
+            reports.append({**state, "id": slot.identifier,
+                            "bearing_deg": bearing_degrees(box, width),
+                            "size_frac": size_fraction(box, width, height)})
+        reports.sort(key=lambda item: (bool(item.get("locked")),
+                                       item.get("confidence") or 0.0), reverse=True)
+        if reports:
+            primary = dict(reports[0])
+            primary["visible"] = True
+            primary["drones"] = reports
+            return primary
+        return {"visible": False, "confidence": None, "tracking": False, "locked": False,
+                "source": None, "drones": []}
+
+
 def annotate(frame, detections, fps, stream="LOCAL", ai_ready=True, locked=False):
     accent = GREEN
     font = cv2.FONT_HERSHEY_SIMPLEX
     for detection in detections:
         x, y, width, height = detection.box
-        cv2.rectangle(frame, (x, y), (x+width, y+height), accent, 5 if locked else 3)
-        marker = "  [+] LOCKED" if locked else "  [+]"
-        text = f"{detection.label}{marker}  {detection.confidence:.0%}"
+        detection_locked = detection.locked if detection.track else locked
+        cv2.rectangle(frame, (x, y), (x+width, y+height), accent, 5 if detection_locked else 3)
+        marker = "  [+] LOCKED" if detection_locked else "  [+]"
+        name = f"{detection.label} #{detection.track}" if detection.track else detection.label
+        text = f"{name}{marker}  {detection.confidence:.0%}"
         text_width, _ = cv2.getTextSize(text, font, .72, 2)[0]
         label_x = max(0, min(x, frame.shape[1]-text_width-18))
         label_y = min(frame.shape[0]-31, max(HUD_HEIGHT+1, y-31))

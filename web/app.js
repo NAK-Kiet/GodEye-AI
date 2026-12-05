@@ -28,10 +28,28 @@ function render(status) {
     ? `${vision.fps.toFixed(1)} FPS` : "—";
   byId("recognition-results").hidden = vision.recognition_enabled !== true;
   const drone = vision.drone;
+  const drones = Array.isArray(vision.drones) ? vision.drones : [];
   byId("objects").textContent = !previewActive ? "—"
-    : drone?.visible && Number.isFinite(drone.confidence)
-      ? `DRONE ${Math.round(drone.confidence * 100)}%${drone.tracking ? " · tracking" : ""}`
-      : "None detected";
+    : drones.length > 1
+      ? `${drones.length} DRONES · ${drones.filter((item) => item.locked).length} locked`
+      : drone?.visible && Number.isFinite(drone.confidence)
+        ? `DRONE${drone.id ? ` #${drone.id}` : ""} ${Math.round(drone.confidence * 100)}%${drone.tracking ? " · tracking" : ""}`
+        : "None detected";
+  const history = Array.isArray(vision.detection_history) ? vision.detection_history : [];
+  const locks = history.filter((item) => item.event === "lock").slice(-8).reverse();
+  byId("detections").replaceChildren(...locks.map((item) => {
+    const row = document.createElement("li");
+    const time = document.createElement("time");
+    time.dateTime = item.at;
+    time.textContent = new Date(item.at).toLocaleTimeString();
+    const label = `DRONE #${item.id} · ${Math.round((item.confidence || 0) * 100)}%` +
+      (Number.isFinite(item.bearing_deg) ? ` · ${item.bearing_deg.toFixed(0)}°` : "");
+    row.append(time, item.snapshot
+      ? Object.assign(document.createElement("a"), {textContent: label, href: `/detections/${encodeURIComponent(item.snapshot)}`, target: "_blank", rel: "noopener"})
+      : label);
+    return row;
+  }));
+  byId("detections-empty").hidden = locks.length > 0;
   byId("stream").textContent = vision.publish_error || ({
     publishing: "Publishing", connecting: "Connecting", "local recognition": "Local only",
     stopped: "Stopped", stale: "Telemetry stale", idle: "Awaiting publisher telemetry",

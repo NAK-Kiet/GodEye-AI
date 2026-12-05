@@ -20,6 +20,7 @@ DEVICE_TIMEOUT = 8
 COMMAND_TIMEOUT = 4
 TARGET_ID = re.compile(r"[0-9a-f]{16}")
 REQUEST_ID = re.compile(r"[0-9a-f]{32}")
+DETECTION_NAME = re.compile(r"lock-\d{8}T\d{6}-\d+\.(?:jpg|mp4)")
 
 
 class Bridge:
@@ -238,6 +239,19 @@ def handler_for(bridge):
                     self.send(200, image, "image/jpeg")
             elif path == "/favicon.ico":
                 self.send(204, b"", "image/x-icon")
+            elif path.startswith("/detections/"):
+                name = path[len("/detections/"):]
+                target = RUNTIME / "detections" / name
+                if not DETECTION_NAME.fullmatch(name) or not target.is_file():
+                    self.send(404, {"error": "Unknown detection"})
+                else:
+                    try:
+                        data = target.read_bytes()
+                    except OSError:
+                        self.send(404, {"error": "Unknown detection"})
+                    else:
+                        self.send(200, data, "video/mp4" if name.endswith(".mp4")
+                                  else "image/jpeg")
             elif path in ASSETS:
                 name, kind = ASSETS[path]
                 self.send(200, (ROOT / "web" / name).read_bytes(), kind)

@@ -3,18 +3,22 @@ from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 import json
 import socketserver
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import Mock
 
+import cv2
 import numpy as np
 import paho.mqtt.client as mqtt
 
 from dashboard import Bridge, handler_for
 from skywatch_config import DEVICE_TOPIC, RELAY_COMMAND, RELAY_STATE, SENSOR_TOPIC
-from vision import (Detection, DroneDetector, DroneTracker, MotionDetector, decode, fuse_boxes,
-                    grow_box, model_input_size)
+from vision import (Detection, DroneDetector, DroneSwarmTracker, DroneTracker, MotionDetector,
+                    annotate, decode, estimate_camera_shift, fuse_boxes, grow_box,
+                    model_input_size)
 
 BOOT = "0123456789abcdef"
 SENSOR = {"distance_cm": 42.5, "timestamp_ms": 1796100000000, "sensor_status": "ok"}
@@ -480,6 +484,97 @@ class VisionTests(unittest.TestCase):
         self.assertEqual(len(DroneDetector._crops(frame, motion*2)), 1)
         edge = DroneDetector._crops(frame, [Detection((0, 0, 60, 60), "MOTION", .34)])[0]
         self.assertEqual((edge[0], edge[1]), (0, 0))
+
+    def test_camera_shift_estimation(self):
+        generator = np.random.default_rng(41)
+        canvas = generator.integers(0, 255, (240, 320), dtype=np.uint8)
+        shifted = cv2.warpAffine(canvas, np.float32([[1, 0, 11], [0, 1, 6]]), (320, 240),
+                                 flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+        dx, dy = estimate_camera_shift(canvas, shifted)
+        self.assertAlmostEqual(dx, 11, delta=1.5)
+        self.assertAlmostEqual(dy, 6, delta=1.5)
+        still_x, still_y = estimate_camera_shift(canvas, canvas.copy())
+        self.assertLess(abs(still_x), .5)
+        self.assertLess(abs(still_y), .5)
+
+    def test_motion_detector_rejects_global_camera_pan(self):
+        generator = np.random.default_rng(77)
+        canvas = np.full((480, 800, 3), 20, dtype=np.uint8)
+        for row in range(3):
+            for column in range(4):
+                patch = generator.integers(40, 255, (60, 60, 3), dtype=np.uint8)
+                top, left = 60+row*120, 60+column*180
+                canvas[top:top+60, left:left+60] = patch
+        detector = MotionDetector()
+        found = []
+        for index in range(16):
+            found = detector.update(canvas[:, 4*index:4*index+640])
+        self.assertEqual(found, [])
+
+    def test_temporal_verification_requires_time_span(self):
+        tracker = DroneTracker(confirm_hits=2, start_confidence=.20,
+                               static_confidence=.60, motion_min=0, warmup_frames=0)
+        frame = np.zeros((200, 300, 3), dtype=np.uint8)
+        detection = Detection((80, 80, 40, 40), "DRONE", .70)
+        self.assertEqual(tracker.update(frame, [detection], 0.0), [])
+        self.assertEqual(tracker.update(frame, [detection], 0.01), [])
+        self.assertFalse(tracker.state(0.01)["visible"])
+        visible = tracker.update(frame, [detection], 0.12)
+        self.assertTrue(visible)
+        self.assertTrue(tracker.state(0.12)["locked"])
+
+    def test_swarm_tracks_two_drones_with_separate_locks(self):
+        swarm = DroneSwarmTracker(confirm_hits=1, motion_min=0, warmup_frames=0)
+        frame = np.zeros((300, 400, 3), dtype=np.uint8)
+        visible = swarm.update(frame, [Detection((40, 40, 40, 40), "DRONE", .90),
+                                       Detection((260, 190, 50, 40), "DRONE", .85)], 0.0)
+        self.assertEqual(len(visible), 2)
+        identifiers = {item.track for item in visible}
+        self.assertEqual(len(identifiers), 2)
+        self.assertTrue(all(item.locked for item in visible))
+        state = swarm.state(0.0)
+        self.assertEqual(len(state["drones"]), 2)
+        self.assertTrue(state["locked"])
+        visible = swarm.update(frame, [Detection((46, 42, 40, 40), "DRONE", .88),
+                                       Detection((266, 192, 50, 40), "DRONE", .84)], 0.1)
+        self.assertEqual(len(visible), 2)
+        self.assertEqual({item.track for item in visible}, identifiers)
+
+    def test_swarm_keeps_motion_internal_until_model_confirms(self):
+        swarm = DroneSwarmTracker(confirm_hits=2, motion_confirm_hits=2,
+                                  start_confidence=.20, lock_confidence=.20,
+                                  motion_min=0, warmup_frames=0)
+        frame = np.zeros((200, 300, 3), dtype=np.uint8)
+        motion = Detection((80, 80, 40, 40), "MOTION", .34, "motion")
+        self.assertEqual(swarm.update(frame, [motion], 0.0), [])
+        self.assertEqual(swarm.update(frame, [motion], 0.1), [])
+        self.assertFalse(swarm.state(0.1)["visible"])
+        visible = swarm.update(frame, [Detection((80, 80, 40, 40), "DRONE", .55)], 0.2)
+        self.assertEqual(visible[0].label, "DRONE")
+        self.assertTrue(swarm.state(0.2)["locked"])
+
+    def test_detection_recorder_saves_snapshot_and_history(self):
+        from recognize import DetectionRecorder
+
+        with tempfile.TemporaryDirectory() as folder:
+            recorder = DetectionRecorder(Path(folder))
+            frame = np.zeros((180, 320, 3), dtype=np.uint8)
+            for index in range(6):
+                recorder.add(frame, index*.1)
+            recorder.observe(frame, .6, [{"id": 1, "locked": True, "confidence": .82,
+                                          "box": [10, 10, 40, 40], "bearing_deg": 3.2,
+                                          "size_frac": .02}])
+            self.assertTrue(list(Path(folder).glob("lock-*.jpg")))
+            history = [json.loads(line) for line in
+                       (Path(folder) / "history.jsonl").read_text().splitlines()]
+            self.assertEqual(history[0]["event"], "lock")
+            self.assertEqual(history[0]["id"], 1)
+            recorder.observe(frame, .7, [])
+            history = [json.loads(line) for line in
+                       (Path(folder) / "history.jsonl").read_text().splitlines()]
+            self.assertEqual(history[-1]["event"], "unlock")
+            for clip in recorder.clips:
+                clip.join(2)
 
     def test_motion_detector_finds_moving_blob(self):
         detector = MotionDetector()

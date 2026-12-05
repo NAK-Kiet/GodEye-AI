@@ -16,8 +16,11 @@ param(
     [string]$MineModel = 'models/drone-yolo11n-finetuned-640.onnx',
     [string[]]$MineImages = @('training/negatives/val2017', 'runtime/diag'),
     [string[]]$NegativeDirs = @('training/negatives/val2017', 'runtime/diag'),
+    [string]$ConfuserDir = 'training/confusers',
+    [int]$ConfuserPerCategory = 350,
     [string]$Name = 'drone-full-s',
     [switch]$SkipMine,
+    [switch]$SkipConfusers,
     [switch]$Rebuild
 )
 
@@ -55,10 +58,35 @@ try {
     $usableNegatives = @($NegativeDirs | Where-Object { Test-Path $_ })
     $negArgs = @()
     $hasNegatives = $false
+
+    $confuserCount = 0
+    if (-not $SkipConfusers) {
+        $annotationZip = Join-Path $PSScriptRoot 'negatives\annotations_trainval2017.zip'
+        $cocoImages = Join-Path $PSScriptRoot 'negatives\val2017'
+        if ((Test-Path $annotationZip) -and (Test-Path $cocoImages)) {
+            Write-Host 'Collecting bird/aircraft/kite confuser negatives...' -ForegroundColor Cyan
+            & $python training\collect_confusers.py --annotations $annotationZip `
+                --images $cocoImages --out $ConfuserDir --per-category $ConfuserPerCategory `
+                --crops-per-category ([Math]::Max($ConfuserPerCategory, 450)) `
+                *> training\logs\collect-confusers.log
+            Get-Content training\logs\collect-confusers.log -Tail 5
+            if ($LASTEXITCODE -ne 0) { Write-Warning 'Confuser collection failed; continuing without them.' }
+        } else {
+            Write-Host 'COCO annotations or images missing; skipping confuser negatives.' -ForegroundColor Yellow
+        }
+    }
+    if (Test-Path $ConfuserDir) {
+        $confuserCount = (Get-ChildItem $ConfuserDir -File -Include '*.jpg', '*.png', '*.jpeg').Count
+    }
+
     if ($NegTrain -gt 0) {
         $negArgs = @('--neg-train', $NegTrain, '--neg-val', $NegVal)
         if ($usableNegatives.Count -gt 0) {
             $negArgs += @('--negatives') + $usableNegatives
+            $hasNegatives = $true
+        }
+        if ($confuserCount -gt 0) {
+            $negArgs += @('--extra-negatives', $ConfuserDir)
             $hasNegatives = $true
         }
         if (Test-Path $hardDir) {
@@ -77,7 +105,10 @@ try {
 
     $curated = Join-Path $PSScriptRoot 'data_curated_full'
     $yaml = Join-Path $curated 'data.yaml'
-    $needBuild = $Rebuild -or -not (Test-Path $yaml)
+    $stamp = Join-Path $curated '.negatives'
+    $signature = "mined=$((Get-ChildItem $hardDir -File -Filter '*.jpg' -ErrorAction SilentlyContinue).Count);confusers=$confuserCount;neg=$NegTrain/$NegVal"
+    $needBuild = $Rebuild -or -not (Test-Path $yaml) -or -not (Test-Path $stamp) -or
+        ((Get-Content $stamp -Raw -ErrorAction SilentlyContinue).Trim() -ne $signature)
     if (-not $needBuild) {
         $builtTrain = (Get-ChildItem (Join-Path $curated 'images\train') -File).Count
         $want = [Math]::Min($TrainCap, (Get-ChildItem $trainDir -File).Count) + $NegTrain
@@ -88,6 +119,7 @@ try {
         & $python training\build_dataset.py --source $Source --out $curated `
             --train-cap $TrainCap --val-cap $ValCap --test-cap 0 @negArgs
         if ($LASTEXITCODE -ne 0) { throw 'Dataset build failed.' }
+        Set-Content -LiteralPath $stamp -Value $signature
     } else {
         Write-Host "Reusing $yaml" -ForegroundColor DarkGray
     }

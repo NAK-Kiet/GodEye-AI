@@ -44,6 +44,7 @@ Thumbs.db
 /training/hard_negatives/
 /training/data_subset/
 /training/negatives/
+/training/confusers/
 /training/dataset_report.json
 /training/clips/
 /training/runs/

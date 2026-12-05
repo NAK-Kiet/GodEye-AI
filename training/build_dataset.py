@@ -69,6 +69,8 @@ def main() -> None:
     parser.add_argument('--negatives', nargs='*', default=[])
     parser.add_argument('--priority-negatives', nargs='*', default=[],
                         help='Hard negatives that are always included first (e.g. mined false positives).')
+    parser.add_argument('--extra-negatives', nargs='*', default=[],
+                        help='Confuser negatives (birds, aircraft, kites) always kept in both splits.')
     parser.add_argument('--neg-train', type=int, default=3000)
     parser.add_argument('--neg-val', type=int, default=600)
     parser.add_argument('--seed', type=int, default=0)
@@ -95,32 +97,51 @@ def main() -> None:
 
     counts = {split: stage(split, cap) for split, cap in (
         ('train', args.train_cap), ('val', args.val_cap), ('test', args.test_cap))}
+    for split in ('train', 'val', 'test'):
+        (out / 'images' / split).mkdir(parents=True, exist_ok=True)
+        (out / 'labels' / split).mkdir(parents=True, exist_ok=True)
 
     priority = collect_images(args.priority_negatives)
     rng.shuffle(priority)
+    extra = collect_images(args.extra_negatives)
+    rng.shuffle(extra)
+    split_at = int(len(extra)*.9)
+    extras = {'train': extra[:split_at], 'val': extra[split_at:]}
+    extra_paths = {image.resolve() for image in extra}
+    priority = [image for image in priority if image.resolve() not in extra_paths]
     priority_paths = {image.resolve() for image in priority}
     negatives = [image for image in collect_images(args.negatives)
-                 if image.resolve() not in priority_paths]
+                 if image.resolve() not in priority_paths
+                 and image.resolve() not in extra_paths]
     rng.shuffle(negatives)
     added = {'train': 0, 'val': 0}
     used_negatives = 0
     for split, want in (('train', args.neg_train), ('val', args.neg_val)):
         if not want:
             continue
+        selected_extra = extras[split][:want]
+        remaining = max(0, want-len(selected_extra))
         if split == 'train':
-            selected = priority[:want]
-            selected += negatives[:max(0, want-len(selected))]
-            used_negatives = max(0, len(selected)-len(priority))
+            selected = priority[:remaining]
+            selected += negatives[used_negatives:used_negatives+max(0, remaining-len(selected))]
+            used_negatives += max(0, remaining-len(priority))
         else:
-            selected = negatives[used_negatives:used_negatives+want]
+            selected = negatives[used_negatives:used_negatives+remaining]
             used_negatives += len(selected)
+        for index, image in enumerate(selected_extra):
+            digest = hashlib.sha1(str(image).encode('utf-8')).hexdigest()[:12]
+            name = f'extra-{split}-{index:05d}-{digest}{image.suffix.lower()}'
+            link_or_copy(image, out / 'images' / split / name, args.copy)
+            (out / 'labels' / split / f'{Path(name).stem}.txt').write_text('', encoding='utf-8')
+            added[split] += 1
         for index, image in enumerate(selected):
             digest = hashlib.sha1(str(image).encode('utf-8')).hexdigest()[:12]
             name = f'neg-{split}-{index:05d}-{digest}{image.suffix.lower()}'
             link_or_copy(image, out / 'images' / split / name, args.copy)
             (out / 'labels' / split / f'{Path(name).stem}.txt').write_text('', encoding='utf-8')
             added[split] += 1
-        print(f'{split}: {added[split]} negative images')
+        print(f'{split}: {added[split]} negative images '
+              f'({len(selected_extra)} confusers, {len(selected)} sampled)')
 
     yaml = (
         f'path: {out.as_posix()}\n'
