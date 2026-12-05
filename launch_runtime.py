@@ -289,7 +289,8 @@ def launch(args):
             children["recognize"] = start_child(
                 scope, "recognize", (PASSWORDS[0], rtsp if args.mode == "live" else ""),
                 (["--publish"] if args.mode == "live" else []) +
-                ([] if args.recognize else ["--webcam-only"]))
+                ([] if args.recognize else ["--webcam-only"]) +
+                (["--model", args.model] if args.model else []))
             if args.radar_stream_path:
                 children["radar_stream"] = start_child(
                     scope, "radar_stream", (PASSWORDS[0], rtsp), [args.radar_stream_path])
@@ -357,6 +358,7 @@ if __name__ == "__main__":
         parser.add_argument("--connect-mqtt", action="store_true")
         parser.add_argument("--radar-stream-path")
         parser.add_argument("--recognize", action="store_true")
+        parser.add_argument("--model")
         parser.add_argument("--no-browser", action="store_true")
         try:
             launch(parser.parse_args())

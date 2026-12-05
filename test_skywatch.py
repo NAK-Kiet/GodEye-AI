@@ -13,7 +13,7 @@ import paho.mqtt.client as mqtt
 
 from dashboard import Bridge, handler_for
 from skywatch_config import DEVICE_TOPIC, RELAY_COMMAND, RELAY_STATE, SENSOR_TOPIC
-from vision import Detection, DroneTracker, MotionDetector, decode, fuse_boxes, grow_box
+from vision import Detection, DroneTracker, MotionDetector, decode, fuse_boxes, grow_box, model_input_size
 
 BOOT = "0123456789abcdef"
 SENSOR = {"distance_cm": 42.5, "timestamp_ms": 1796100000000, "sensor_status": "ok"}
@@ -249,7 +249,8 @@ class VisionTests(unittest.TestCase):
         self.assertFalse(tracker.state(1.1)["visible"])
 
     def test_tracker_requires_repeated_detection(self):
-        tracker = DroneTracker(confirm_hits=3, start_confidence=.40, motion_min=0)
+        tracker = DroneTracker(confirm_hits=3, start_confidence=.40, motion_min=0,
+                               warmup_frames=0)
         frame = np.zeros((200, 300, 3), dtype=np.uint8)
         detection = Detection((80, 80, 40, 40), "DRONE", .45)
         self.assertEqual(tracker.update(frame, [detection], 0.0), [])
@@ -259,7 +260,8 @@ class VisionTests(unittest.TestCase):
         visible = tracker.update(frame, [detection], 0.30)
         self.assertEqual(visible[0].label, "DRONE")
 
-        weak = DroneTracker(confirm_hits=3, start_confidence=.40, motion_min=0)
+        weak = DroneTracker(confirm_hits=3, start_confidence=.40, motion_min=0,
+                            warmup_frames=0)
         low = Detection((80, 80, 40, 40), "DRONE", .30)
         for moment in (0.0, 0.15, 0.30, 0.45):
             self.assertEqual(weak.update(frame, [low], moment), [])
@@ -414,6 +416,49 @@ class VisionTests(unittest.TestCase):
         state = tracker.state(.2)
         self.assertTrue(state["locked"])
         self.assertEqual(state["source"], "model")
+
+    def test_single_motion_tick_does_not_start_low_confidence_model(self):
+        tracker = DroneTracker(confirm_hits=2, start_confidence=.20,
+                               static_confidence=.60, motion_min=.0015, warmup_frames=0)
+        detection = Detection((100, 80, 60, 50), "DRONE", .45)
+        tracker.update(np.zeros((240, 360, 3), dtype=np.uint8), [], 0.0)
+        moving = np.zeros((240, 360, 3), dtype=np.uint8)
+        moving[80:130, 100:160] = 255
+        self.assertEqual(tracker.update(moving, [detection], .1), [])
+        self.assertEqual(tracker.update(moving, [detection], .2), [])
+        self.assertFalse(tracker.state(.2)["visible"])
+
+    def test_startup_exposure_shift_does_not_start_static_model_track(self):
+        tracker = DroneTracker(confirm_hits=2, start_confidence=.20,
+                               static_confidence=.60, motion_min=.0015, warmup_frames=5)
+        detection = Detection((100, 80, 60, 50), "DRONE", .50)
+        tracker.update(np.zeros((240, 360, 3), dtype=np.uint8), [], 0.0)
+        visible = []
+        for index in range(1, 9):
+            frame = np.full((240, 360, 3), 60 if index > 1 else 0, dtype=np.uint8)
+            visible = tracker.update(frame, [detection], index*.1)
+        self.assertEqual(visible, [])
+        self.assertFalse(tracker.state(.9)["visible"])
+
+    def test_low_confidence_model_starts_after_warmup_with_motion(self):
+        tracker = DroneTracker(confirm_hits=2, start_confidence=.20,
+                               static_confidence=.60, motion_min=.0015, warmup_frames=2)
+        for index in range(3):
+            tracker.update(np.zeros((200, 300, 3), dtype=np.uint8), [], index*.1)
+        visible = []
+        for index in range(2):
+            x = 80+index*12
+            frame = np.zeros((200, 300, 3), dtype=np.uint8)
+            frame[80:120, x:x+40] = 255
+            detection = Detection((x, 80, 40, 40), "DRONE", .45)
+            visible = tracker.update(frame, [detection], .3+index*.1)
+        self.assertTrue(visible)
+        self.assertTrue(tracker.state(.5)["locked"])
+
+    def test_model_input_size_follows_filename(self):
+        self.assertEqual(model_input_size("models/drone-yolo11n-480.onnx"), 480)
+        self.assertEqual(model_input_size("models/drone-yolo11n-finetuned-640.onnx"), 640)
+        self.assertEqual(model_input_size("models/yolo11n-drone.onnx"), 480)
 
     def test_motion_detector_finds_moving_blob(self):
         detector = MotionDetector()

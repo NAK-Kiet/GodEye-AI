@@ -11,7 +11,8 @@ param(
     [switch]$Recognize,
     [switch]$NoRecognize,
     [switch]$ValidateLive,
-    [switch]$NoBrowser
+    [switch]$NoBrowser,
+    [string]$Model
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,9 +26,15 @@ try {
     if ($RadarStreamPath -and $Mode -ne 'Live') { throw '-RadarStreamPath requires -Mode Live.' }
     if ($Recognize -and $NoRecognize) { throw 'Use either -Recognize or -NoRecognize, not both.' }
     $detectDrones = -not $NoRecognize
+    if (-not $Model) {
+        $finetuned = @('models/drone-yolo11n-finetuned-640.onnx',
+                       'models/drone-yolo11n-finetuned-480.onnx') |
+            Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        $Model = if ($finetuned) { $finetuned } else { 'models/drone-yolo11n-480.onnx' }
+    }
     $python = Join-Path $PSScriptRoot '.venv/Scripts/python.exe'
     if (-not (Test-Path -LiteralPath $python) -or
-            ($detectDrones -and -not (Test-Path -LiteralPath 'models/drone-yolo11n-480.onnx'))) {
+            ($detectDrones -and -not (Test-Path -LiteralPath $Model))) {
         throw 'The workspace Python environment or drone detection model is missing. Run .\setup.ps1 first.'
     }
     & $python -B -c "import cv2, numpy, paho.mqtt.client, psutil; assert __import__('sys').version_info[:2] == (3, 12)"
@@ -64,7 +71,7 @@ try {
                    '--port', $Port, '--parent', $PID, '--run-seconds', $RunSeconds)
     if ($ValidateLive) { $arguments += '--validate-live' }
     if ($ConnectMqtt) { $arguments += '--connect-mqtt' }
-    if ($detectDrones) { $arguments += '--recognize' }
+    if ($detectDrones) { $arguments += @('--recognize', '--model', $Model) }
     if ($NoBrowser) { $arguments += '--no-browser' }
     if ($RadarStreamPath) { $arguments += @('--radar-stream-path', $RadarStreamPath) }
     & $python @arguments

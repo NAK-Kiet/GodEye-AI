@@ -2,12 +2,18 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import os
+import re
 
 import cv2
 import numpy as np
 
 
 MODEL_SIZE = 480
+
+
+def model_input_size(model):
+    match = re.search(r'(?:^|[-_])(\d{3})(?=[-_.]|$)', str(model))
+    return int(match.group(1)) if match else MODEL_SIZE
 CONFIDENCE_THRESHOLD = max(0.0, float(os.environ.get("SKYWATCH_DETECTION_THRESHOLD", "0.15")))
 DETECTION_FLOOR = max(0.0, float(os.environ.get("SKYWATCH_DETECTION_FLOOR", "0.10")))
 NMS_THRESHOLD = 0.50
@@ -50,6 +56,7 @@ HUD_HEIGHT = 64
 GREEN = (70, 220, 90)
 LABEL = "DRONE"
 MOTION_LABEL = "MOTION"
+TRACK_WARMUP_FRAMES = max(0, int(os.environ.get("SKYWATCH_TRACK_WARMUP_FRAMES", "8")))
 
 
 @dataclass(frozen=True)
@@ -203,10 +210,10 @@ def decode(output, threshold=CONFIDENCE_THRESHOLD):
 
 
 class DroneDetector:
-    def __init__(self, model, size=MODEL_SIZE):
+    def __init__(self, model, size=None):
         self.net = cv2.dnn.readNetFromONNX(str(model))
         self.output_names = self.net.getUnconnectedOutLayersNames()
-        self.size = size
+        self.size = int(size) if size else model_input_size(model)
 
     def detect(self, frame):
         height, width = frame.shape[:2]
@@ -265,7 +272,7 @@ class DroneTracker:
                  lock_flow_max_age=LOCK_FLOW_MAX_AGE,
                  lock_reacquire_reach=LOCK_REACQUIRE_REACH, lock_size_ratio=LOCK_SIZE_RATIO,
                  lock_size_max_ratio=LOCK_SIZE_MAX_RATIO, min_track_pixels=MIN_TRACK_PIXELS,
-                 motion_confirm_hits=MOTION_CONFIRM_HITS):
+                 motion_confirm_hits=MOTION_CONFIRM_HITS, warmup_frames=TRACK_WARMUP_FRAMES):
         self.max_age = max_age
         self.lock_max_age = max(max_age, lock_max_age)
         self.lock_reacquire_after = max(0.0, lock_reacquire_after)
@@ -277,6 +284,8 @@ class DroneTracker:
         self.min_track_pixels = max(MIN_BOX_PIXELS, min_track_pixels)
         self.motion_confirm_hits = max(2, motion_confirm_hits)
         self.confirm_hits = max(1, confirm_hits)
+        self.warmup_frames = max(0, warmup_frames)
+        self.frames_seen = 0
         self.start_confidence = start_confidence
         self.static_confidence = static_confidence
         self.motion_min = max(0.0, motion_min)
@@ -301,7 +310,7 @@ class DroneTracker:
 
     def _motion(self, current, box):
         if self.previous_gray is None or current.shape != self.previous_gray.shape:
-            return 1.0
+            return 0.0
         x, y, width, height = box
         margin_x, margin_y = width*.4, height*.4
         x0 = int(max(0, x-margin_x))
@@ -448,13 +457,16 @@ class DroneTracker:
     def update(self, frame, detections, now):
         current = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         dt = 0.0 if self.last_at is None else float(np.clip(now-self.last_at, 0.0, .5))
+        self.frames_seen += 1
         if self.position is None:
             best = max(detections, key=lambda item: (item.source != "motion", item.confidence),
                        default=None)
             if best is None:
                 self.previous_gray, self.last_at = current, now
                 return []
-            moving = self._motion(current, best.box) >= self.motion_min
+            warmed = self.frames_seen > self.warmup_frames
+            moving = best.source == "motion" or (
+                warmed and self._motion(current, best.box) >= self.motion_min)
             required = self.start_confidence if moving else self.static_confidence
             if best.confidence < required:
                 self.previous_gray, self.last_at = current, now
@@ -472,7 +484,7 @@ class DroneTracker:
             self.candidate_at = now
             required_hits = (max(self.confirm_hits, self.motion_confirm_hits)
                              if best.source == "motion" else self.confirm_hits)
-            motion_ok = (self.candidate_motion >= max(1, self.confirm_hits-1)
+            motion_ok = (self.candidate_motion >= self.confirm_hits
                          or best.confidence >= self.static_confidence)
             if (self.candidate_hits < required_hits
                     or (self.confirm_hits > 1 and not motion_ok)):

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 import time
 from pathlib import Path
@@ -11,12 +10,11 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from vision import DroneDetector  # noqa: E402
+from vision import DroneDetector, model_input_size  # noqa: E402
 
 
 def input_size(path: Path) -> int:
-    match = re.search(r'(\d{3})', path.stem)
-    return int(match.group(1)) if match else 640
+    return model_input_size(path)
 
 
 def sample_frames(clip: Path, count: int) -> list[np.ndarray]:

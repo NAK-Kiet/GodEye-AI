@@ -39,6 +39,9 @@ Thumbs.db
 /training/data/
 /training/data_download/
 /training/data_meta/
+/training/data_split/
+/training/data_subset/
+/training/dataset_report.json
 /training/clips/
 /training/runs/
 /training/logs/
