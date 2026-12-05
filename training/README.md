@@ -151,6 +151,35 @@ nothing for them. Mixing 3,000 public negatives with ~17,000 drone images and th
 targets both the face/head false positives and the static-background locks. The COCO images are
 public and used only as training negatives; check their source licenses before redistribution.
 
+### Strict retrain results — December 5, 2026
+
+The 21,660 local images were re-split 80/10/10 (17,328 / 2,166 / 2,166) and trained for 30 epochs at
+640 for about 49 minutes on an RTX 4080 Laptop.
+
+| Model | Split | Precision | Recall | mAP50 | mAP50-95 |
+| --- | --- | --- | --- | --- | --- |
+| new 480 | held-out 2,166 | 0.958 | 0.905 | 0.940 | 0.654 |
+| new 640 | held-out 2,166 | 0.949 | 0.921 | 0.948 | 0.663 |
+| previous 480 | held-out 2,166 | 0.930 | 0.888 | 0.931 | 0.611 |
+| previous 640 | held-out 2,166 | 0.931 | 0.864 | 0.918 | 0.602 |
+
+Non-drone suppression was measured with `training/false_positive_check.py` on 1,500 COCO photos
+(people, faces, animals, rooms, streets) — the same pool used as negatives:
+
+| Export | Images with any box ≥ 0.15 | Images with a box ≥ 0.50 | Boxes per image |
+| --- | ---: | ---: | ---: |
+| previous 480 | 58.87% | 27.00% | 0.706 |
+| previous 640 | 64.73% | 28.87% | 0.833 |
+| new 480 | 3.07% | 0.93% | 0.035 |
+| new 640 | 2.00% | 0.47% | 0.023 |
+
+```powershell
+# Re-measure false positives on any image folder with the current exports
+.\.venv\Scripts\python.exe training\false_positive_check.py `
+    --model models\drone-yolo11n-finetuned-640.onnx --images training\negatives\val2017 `
+    --limit 1500 --conf 0.15 --high 0.50 --out training\runs\false-positive-640.json
+```
+
 ## Publish a release
 
 `pack_release.py` packages the curated dataset and splits it into under-2 GB parts for GitHub

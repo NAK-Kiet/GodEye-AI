@@ -14,7 +14,7 @@ Play **Ingenuity flight replay** on the local dashboard. Its illustrative box is
 
 Drone detection is on by default. Use `-Mode Local` without the radar path to rehearse locally, or add `-NoRecognize` to show the HUD without inference. Use `-NoBrowser` to skip opening a browser or `-RunSeconds 15` for a bounded session.
 
-To run the offline checks and the live workshop in one command, use `run-all.ps1`. It runs the unit tests, evaluates the selected model on the full 21,660-image test set and the 900-image held-out slice (results land in `training/runs/eval-*.json`), then starts the localhost dashboard and Factory-AIoT in Live mode. Evaluations run first so the live detector has the free GPU.
+To run the offline checks and the live workshop in one command, use `run-all.ps1`. It runs the unit tests, evaluates the selected model on the 2,166-image held-out drone test split (results land in `training/runs/eval-*.json`), then starts the localhost dashboard and Factory-AIoT in Live mode. Evaluation runs first so the live detector has the free GPU.
 
 ```powershell
 .\run-all.ps1

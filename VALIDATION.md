@@ -1,5 +1,42 @@
 # SkyWatch AI validation
 
+## Strict drone-only retrain — December 5, 2026
+
+The live model previously boxed faces, hair, and ordinary room objects because it had only ever
+seen drone images plus empty room frames. This round teaches it what a drone is **not**.
+
+- **Data.** The 21,660 labeled drone images already on disk (`test.tar`, 22,464 boxes) were re-split
+  80/10/10 into **17,328 train / 2,166 val / 2,166 held-out test** with hard links. `build_dataset.py`
+  added **3,000 COCO 2017 val photos** as empty-label negatives in train and **600** in val. COCO is
+  Flickr-sourced worldwide imagery of people, faces, heads, animals, streets, rooms, and objects. The
+  `runtime/diag*` room captures were available as additional hard negatives.
+- **Training.** 30 epochs at 640 from `training/runs/drone-finetune-hardneg2/weights/best.pt`,
+  `lr0 0.005`, batch 24, RTX 4080 Laptop. Validation curve (2,766 images, drones + negatives) ended at
+  **precision 0.949, recall 0.926, mAP50 0.953, mAP50-95 0.679**; epoch 30 was the best epoch.
+- **Held-out test (2,166 clean drone images, never trained on).** 640 export: **P 0.949 / R 0.921 /
+  mAP50 0.948 / mAP50-95 0.663**. 480 export: **P 0.958 / R 0.905 / mAP50 0.940 / mAP50-95 0.654**.
+- **False positives on 1,500 COCO non-drone images** (`training/false_positive_check.py`, the same
+  images used as training negatives, so this measures retention rather than fresh generalization):
+
+| Export | Images with any box ≥ 0.15 | Images with a box ≥ 0.50 | Boxes per image |
+| --- | ---: | ---: | ---: |
+| previous 480 | 58.87% | 27.00% | 0.706 |
+| previous 640 | 64.73% | 28.87% | 0.833 |
+| **new 480** | **3.07%** | **0.93%** | **0.035** |
+| **new 640** | **2.00%** | **0.47%** | **0.023** |
+
+That is a **97% reduction** in high-confidence false fires (27.0% → 0.93% at 480, 28.9% → 0.47% at
+640). The remaining low-confidence boxes sit under the live `SKYWATCH_STATIC_CONFIDENCE` gate of 0.60
+unless they also persist motion, so they should not lock a target.
+
+- **Previous checkpoint, same held-out images:** 480 P 0.930 / R 0.888 / mAP50 0.931 / mAP50-95
+  0.611; 640 P 0.931 / R 0.864 / mAP50 0.918 / mAP50-95 0.602. The retrain therefore improved drone
+  recall as well as suppressing non-drones.
+- **Published.** `models/drone-yolo11n-finetuned-480.onnx`
+  (`2EF3A56F0AB4F285…`) and `-640.onnx` (`6BFB018C391A619F…`), the metrics JSON, and the curated
+  dataset (split into 24 × 100 MB parts with `manifest.json` and `SHA256SUMS.txt`) are attached to
+  the GitHub release `drone-detector-v1`.
+
 ## Tracker false-lock hardening — December 4, 2026
 
 - Review of the December 3 diagnostics (`runtime/diag/events.jsonl`) found the tracker locking onto background instead of following one target. The 169-second capture recorded 1,398 model-detection samples, 54 track starts (46 already locked), and 2,289 candidate boxes. Locked start boxes were as small as **6×6**, and consecutive locked starts jumped as far as **714 px** across the frame. The smallest detector output was 27×31, so the collapse and the jumps were produced by tracking state, not by the detector.

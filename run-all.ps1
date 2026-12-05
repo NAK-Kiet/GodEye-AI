@@ -46,12 +46,13 @@ try {
     }
 
     if (-not $SkipEval) {
-        Write-Host '[2/3] Evaluating on the full 21,660-image test set + 900-image held-out slice' -ForegroundColor Cyan
-        Write-Host '      Evaluations run first so the live detector has the whole GPU.' -ForegroundColor DarkGray
+        Write-Host '[2/3] Evaluating on the 2,166-image held-out drone test split' -ForegroundColor Cyan
+        Write-Host '      Evaluation runs first so the live detector has the whole GPU.' -ForegroundColor DarkGray
         $stem = [System.IO.Path]::GetFileNameWithoutExtension($Model)
+        # data_curated is the clean benchmark: its test images were never trained on and it keeps
+        # the public non-drone negatives out of scoring so mAP reflects drones only.
         $datasets = @(
-            @{ Name = 'full';  Data = 'training/data/data.yaml';       Out = "training/runs/eval-full-$stem.json" },
-            @{ Name = 'slice'; Data = 'training/data_split/data.yaml';  Out = "training/runs/eval-slice-$stem.json" }
+            @{ Name = 'heldout'; Data = 'training/data_curated/data.yaml'; Out = "training/runs/eval-heldout-$stem.json" }
         )
         foreach ($d in $datasets) {
             if (-not (Test-Path -LiteralPath $d.Data)) {
