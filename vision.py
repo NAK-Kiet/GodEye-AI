@@ -1,6 +1,7 @@
 """Drone-only YOLO inference, tracking, and the SkyWatch camera HUD."""
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import math
 import os
 import re
 
@@ -84,6 +85,9 @@ SWARM_HISTORY_BONUS = max(0.0, float(os.environ.get("SKYWATCH_SWARM_HISTORY_BONU
 # Horizontal field of view used to report an approximate bearing. It is an estimate, not a
 # calibrated measurement, so consumers should treat it as a relative direction.
 HORIZONTAL_FOV = max(1.0, float(os.environ.get("SKYWATCH_HFOV_DEG", "70")))
+# Monocular range is an estimate: it assumes the drone is a known width facing the camera.
+# Treat the value as a hint for operators, not a rangefinder measurement.
+DRONE_WIDTH_M = max(0.05, float(os.environ.get("SKYWATCH_DRONE_WIDTH_M", "0.35")))
 
 
 @dataclass(frozen=True)
@@ -233,6 +237,12 @@ def bearing_degrees(box, width, fov=HORIZONTAL_FOV):
 
 def size_fraction(box, width, height):
     return round(box[2]*box[3]/max(width*height, 1), 5)
+
+
+def estimated_range_m(box, width, drone_width_m=DRONE_WIDTH_M, fov=HORIZONTAL_FOV):
+    """Rough distance from apparent width, assuming a known drone width and no lens distortion."""
+    focal = width/max(2*math.tan(math.radians(fov)/2), 1e-6)
+    return round(focal*drone_width_m/max(box[2], 1), 1)
 
 
 class MotionDetector:
@@ -1029,7 +1039,8 @@ class DroneSwarmTracker:
             box = state.get("box", [0, 0, 0, 0])
             reports.append({**state, "id": slot.identifier,
                             "bearing_deg": bearing_degrees(box, width),
-                            "size_frac": size_fraction(box, width, height)})
+                            "size_frac": size_fraction(box, width, height),
+                            "range_m": estimated_range_m(box, width)})
         reports.sort(key=lambda item: (bool(item.get("locked")),
                                        item.get("confidence") or 0.0), reverse=True)
         if reports:

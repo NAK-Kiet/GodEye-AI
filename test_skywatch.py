@@ -497,6 +497,16 @@ class VisionTests(unittest.TestCase):
         self.assertLess(abs(still_x), .5)
         self.assertLess(abs(still_y), .5)
 
+    def test_range_estimate_scales_with_box_width(self):
+        from vision import estimated_range_m
+
+        near = estimated_range_m((0, 0, 200, 100), 1280)
+        far = estimated_range_m((0, 0, 50, 25), 1280)
+        self.assertGreater(near, 0)
+        self.assertAlmostEqual(far/near, 4, delta=.05)
+        self.assertEqual(estimated_range_m((0, 0, 0, 0), 1280),
+                         estimated_range_m((0, 0, 1, 1), 1280))
+
     def test_motion_detector_rejects_global_camera_pan(self):
         generator = np.random.default_rng(77)
         canvas = np.full((480, 800, 3), 20, dtype=np.uint8)
@@ -535,6 +545,10 @@ class VisionTests(unittest.TestCase):
         state = swarm.state(0.0)
         self.assertEqual(len(state["drones"]), 2)
         self.assertTrue(state["locked"])
+        for report in state["drones"]:
+            self.assertIn("bearing_deg", report)
+            self.assertIn("size_frac", report)
+            self.assertGreater(report["range_m"], 0)
         visible = swarm.update(frame, [Detection((46, 42, 40, 40), "DRONE", .88),
                                        Detection((266, 192, 50, 40), "DRONE", .84)], 0.1)
         self.assertEqual(len(visible), 2)

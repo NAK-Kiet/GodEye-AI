@@ -112,7 +112,7 @@ class DetectionRecorder:
             record = {"at": stamp.isoformat(timespec="seconds"), "event": "lock",
                       "id": identifier, "confidence": drone.get("confidence"),
                       "box": drone.get("box"), "bearing_deg": drone.get("bearing_deg"),
-                      "size_frac": drone.get("size_frac"),
+                      "size_frac": drone.get("size_frac"), "range_m": drone.get("range_m"),
                       "snapshot": f"{stem}.jpg", "clip": f"{stem}.mp4"}
             try:
                 cv2.imwrite(str(self.directory / record["snapshot"]), frame)

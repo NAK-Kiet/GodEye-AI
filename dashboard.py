@@ -32,6 +32,7 @@ class Bridge:
         self.subscribed = False
         self.relay_topics = False
         self.vision_status = None
+        self.last_lock_key = None
         self.sensor = self.device = self.relay = self.pending = self.last_command = None
         self.client = None
 
@@ -178,6 +179,21 @@ class Bridge:
                 vision = {"status": "stale"}
         except (OSError, ValueError, KeyError, TypeError):
             vision = {"status": "idle"}
+        history = vision.get("detection_history") if isinstance(vision, dict) else None
+        if isinstance(history, list):
+            for record in history:
+                if not isinstance(record, dict) or record.get("event") != "lock":
+                    continue
+                key = (record.get("at"), record.get("id"))
+                if key == self.last_lock_key:
+                    continue
+                self.last_lock_key = key
+                detail = f"DRONE #{record.get('id')} locked"
+                if isinstance(record.get("bearing_deg"), (int, float)):
+                    detail += f" at {record['bearing_deg']:.0f} deg"
+                if isinstance(record.get("range_m"), (int, float)):
+                    detail += f", ~{record['range_m']:.0f} m"
+                self.event(detail)
         with self.lock:
             now = time.monotonic()
             self.update_freshness(now)

@@ -43,6 +43,7 @@ function render(status) {
     time.dateTime = item.at;
     time.textContent = new Date(item.at).toLocaleTimeString();
     const label = `DRONE #${item.id} · ${Math.round((item.confidence || 0) * 100)}%` +
+      (Number.isFinite(item.range_m) ? ` · ~${item.range_m.toFixed(0)} m` : "") +
       (Number.isFinite(item.bearing_deg) ? ` · ${item.bearing_deg.toFixed(0)}°` : "");
     row.append(time, item.snapshot
       ? Object.assign(document.createElement("a"), {textContent: label, href: `/detections/${encodeURIComponent(item.snapshot)}`, target: "_blank", rel: "noopener"})
