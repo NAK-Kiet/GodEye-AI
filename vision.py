@@ -15,8 +15,8 @@ MODEL_SIZE = 480
 def model_input_size(model):
     match = re.search(r'(?:^|[-_])(\d{3})(?=[-_.]|$)', str(model))
     return int(match.group(1)) if match else MODEL_SIZE
-CONFIDENCE_THRESHOLD = max(0.0, float(os.environ.get("SKYWATCH_DETECTION_THRESHOLD", "0.15")))
-DETECTION_FLOOR = max(0.0, float(os.environ.get("SKYWATCH_DETECTION_FLOOR", "0.10")))
+CONFIDENCE_THRESHOLD = max(0.0, float(os.environ.get("SKYWATCH_DETECTION_THRESHOLD", "0.12")))
+DETECTION_FLOOR = max(0.0, float(os.environ.get("SKYWATCH_DETECTION_FLOOR", "0.08")))
 NMS_THRESHOLD = 0.50
 FUSE_IOU = 0.25
 MIN_BOX_PIXELS = 6
@@ -26,8 +26,8 @@ BOX_GROW = max(1.0, float(os.environ.get("SKYWATCH_BOX_GROW", "1.30")))
 # magnified crop around it. Distant drones gain pixels and become detectable, while the
 # whole-frame pass keeps false positives low because crops only exist where something moved.
 ROI_ZOOM = os.environ.get("SKYWATCH_ROI_ZOOM", "1") not in {"0", "false", "False", "no"}
-ROI_CONFIDENCE = max(0.0, float(os.environ.get("SKYWATCH_ROI_CONFIDENCE", "0.40")))
-ROI_MARGIN = max(0.0, float(os.environ.get("SKYWATCH_ROI_MARGIN", "0.75")))
+ROI_CONFIDENCE = max(0.0, float(os.environ.get("SKYWATCH_ROI_CONFIDENCE", "0.25")))
+ROI_MARGIN = max(0.0, float(os.environ.get("SKYWATCH_ROI_MARGIN", "0.90")))
 ROI_MIN_PIXELS = max(32, int(os.environ.get("SKYWATCH_ROI_MIN_PIXELS", "48")))
 # A drone seen through a zoom crop is small relative to the crop. If the model paints most of
 # the crop it has latched onto a person, hand, or background object, which is exactly the
@@ -43,7 +43,7 @@ ROI_CLOSEUP_CONFIDENCE = max(0.0, float(os.environ.get("SKYWATCH_ROI_CLOSEUP_CON
                                                        "0.45")))
 # Horizontal-flip test-time augmentation: run each inference twice and fuse the boxes.
 TTA = os.environ.get("SKYWATCH_TTA", "0") not in {"0", "false", "False", "no"}
-START_CONFIDENCE = max(0.0, float(os.environ.get("SKYWATCH_START_CONFIDENCE", "0.20")))
+START_CONFIDENCE = max(0.0, float(os.environ.get("SKYWATCH_START_CONFIDENCE", "0.18")))
 STATIC_CONFIDENCE = max(0.0, float(os.environ.get("SKYWATCH_STATIC_CONFIDENCE", "0.60")))
 CONFIRM_HITS = max(1, int(os.environ.get("SKYWATCH_CONFIRM_HITS", "2")))
 MOTION_DIFF = max(1, int(os.environ.get("SKYWATCH_MOTION_DIFF", "18")))
@@ -81,7 +81,7 @@ MOTION_LABEL = "MOTION"
 TRACK_WARMUP_FRAMES = max(0, int(os.environ.get("SKYWATCH_TRACK_WARMUP_FRAMES", "8")))
 # Temporal verification: a candidate confirmed over several model ticks must also span at
 # least this much wall-clock time, so one lucky pair of frames cannot lock a track.
-VERIFY_SPAN = max(0.0, float(os.environ.get("SKYWATCH_VERIFY_SPAN", "0.08")))
+VERIFY_SPAN = max(0.0, float(os.environ.get("SKYWATCH_VERIFY_SPAN", "0.05")))
 # Whole-camera motion compensation. Background subtraction and the motion gate compare frames;
 # when the camera pans, the whole scene moves and would otherwise look like a drone. Estimating
 # and removing the global shift keeps only object motion.
