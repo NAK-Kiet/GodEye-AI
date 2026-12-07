@@ -497,6 +497,36 @@ class VisionTests(unittest.TestCase):
         self.assertLess(abs(still_x), .5)
         self.assertLess(abs(still_y), .5)
 
+    def test_roi_closeup_drone_allowed_only_with_confidence(self):
+        import vision
+
+        class FakeDetector(vision.DroneDetector):
+            def __init__(self, fraction, score):
+                self.size, self.tiles = 640, 0
+                self.fraction, self.score = fraction, score
+
+            def _infer(self, frame):
+                height, width = frame.shape[:2]
+                if (width, height) == (400, 300):
+                    return []
+                return [([0, 0, round(width*self.fraction), height], self.score)]
+
+        frame = np.zeros((300, 400, 3), dtype=np.uint8)
+        roi = [(100, 80, 80, 60)]
+        saved = (vision.ROI_MAX_AREA_FRAC, vision.ROI_CLOSEUP_AREA_FRAC,
+                 vision.ROI_CLOSEUP_CONFIDENCE)
+        try:
+            vision.ROI_MAX_AREA_FRAC = .20
+            vision.ROI_CLOSEUP_AREA_FRAC = .85
+            vision.ROI_CLOSEUP_CONFIDENCE = .45
+            accepted = FakeDetector(.60, .60).detect(frame, roi)
+            self.assertTrue(accepted)
+            self.assertFalse(FakeDetector(.60, .30).detect(frame, roi))
+            self.assertFalse(FakeDetector(.95, .90).detect(frame, roi))
+        finally:
+            (vision.ROI_MAX_AREA_FRAC, vision.ROI_CLOSEUP_AREA_FRAC,
+             vision.ROI_CLOSEUP_CONFIDENCE) = saved
+
     def test_range_estimate_scales_with_box_width(self):
         from vision import estimated_range_m
 

@@ -33,6 +33,14 @@ ROI_MIN_PIXELS = max(32, int(os.environ.get("SKYWATCH_ROI_MIN_PIXELS", "48")))
 # the crop it has latched onto a person, hand, or background object, which is exactly the
 # false-positive mode zooming in creates, so such boxes are dropped.
 ROI_MAX_AREA_FRAC = min(1.0, max(0.01, float(os.environ.get("SKYWATCH_ROI_MAX_AREA_FRAC", "0.20"))))
+# A close-up drone legitimately fills much of the zoom crop. Allow that only when the model is
+# confident and the box still leaves some crop context, so a frame-filling face or wall cannot
+# slip through the normal area cap.
+ROI_CLOSEUP_AREA_FRAC = min(1.0, max(ROI_MAX_AREA_FRAC,
+                                        float(os.environ.get("SKYWATCH_ROI_CLOSEUP_AREA_FRAC",
+                                                             "0.85"))))
+ROI_CLOSEUP_CONFIDENCE = max(0.0, float(os.environ.get("SKYWATCH_ROI_CLOSEUP_CONFIDENCE",
+                                                       "0.45")))
 # Horizontal-flip test-time augmentation: run each inference twice and fuse the boxes.
 TTA = os.environ.get("SKYWATCH_TTA", "0") not in {"0", "false", "False", "no"}
 START_CONFIDENCE = max(0.0, float(os.environ.get("SKYWATCH_START_CONFIDENCE", "0.20")))
@@ -460,7 +468,10 @@ class DroneDetector:
                 for box, score in self._infer(frame[y0:y1, x0:x1]):
                     if score < ROI_CONFIDENCE:
                         continue
-                    if box[2]*box[3] > ROI_MAX_AREA_FRAC*crop_area:
+                    area_ratio = box[2]*box[3]/crop_area
+                    if area_ratio > ROI_MAX_AREA_FRAC and not (
+                            score >= ROI_CLOSEUP_CONFIDENCE
+                            and area_ratio <= ROI_CLOSEUP_AREA_FRAC):
                         continue
                     mapped.append(([box[0]+x0, box[1]+y0, box[2], box[3]], score))
         fused = [item for item in fuse_boxes(mapped) if item[1] >= CONFIDENCE_THRESHOLD]
