@@ -631,6 +631,8 @@ def run(detector, publish, seconds, fps_target=WORKSHOP_FPS, benchmark_only=Fals
                             "dropped_input_frames": skipped, "retries": retries,
                             "capture_frames": sequence,
                             "recognition_enabled": detector is not None,
+                            "camera_id": "CAM-01",
+                            "resolution": f"{WIDTH}x{HEIGHT}",
                             "encoder_queue_drops": encoder_writer.dropped if encoder_writer else 0,
                             "capture_to_encoder_input_ms": encoder_writer.latency() if encoder_writer else None,
                             "uptime_seconds": round(now-started),

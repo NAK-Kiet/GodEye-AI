@@ -1,4 +1,4 @@
-"""Drone-only YOLO inference, tracking, and the SkyWatch camera HUD."""
+"""Drone-only YOLO inference, tracking, and the GODEYE AI camera HUD."""
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import math
@@ -74,8 +74,18 @@ MOTION_CONFIDENCE = max(0.0, float(os.environ.get("SKYWATCH_MOTION_CONFIDENCE", 
 MOTION_WARMUP = max(1, int(os.environ.get("SKYWATCH_MOTION_WARMUP", "8")))
 MOTION_ASPECT_MIN = max(.05, float(os.environ.get("SKYWATCH_MOTION_ASPECT_MIN", ".20")))
 MOTION_ASPECT_MAX = max(MOTION_ASPECT_MIN, float(os.environ.get("SKYWATCH_MOTION_ASPECT_MAX", "5.0")))
-HUD_HEIGHT = 64
+HUD_HEIGHT = 74
 GREEN = (70, 220, 90)
+# GODEYE AI palette (BGR) shared by the camera HUD.
+HUD_CYAN = (190, 214, 85)
+HUD_SUCCESS = (94, 197, 34)
+HUD_WARNING = (11, 158, 245)
+HUD_ERROR = (68, 68, 239)
+HUD_PANEL = (24, 16, 10)
+HUD_RAISED = (33, 22, 13)
+HUD_TEXT = (240, 232, 226)
+HUD_MUTED = (184, 163, 148)
+HUD_FONT = cv2.FONT_HERSHEY_DUPLEX
 LABEL = "DRONE"
 MOTION_LABEL = "MOTION"
 TRACK_WARMUP_FRAMES = max(0, int(os.environ.get("SKYWATCH_TRACK_WARMUP_FRAMES", "8")))
@@ -1063,41 +1073,88 @@ class DroneSwarmTracker:
                 "source": None, "drones": []}
 
 
+def _hud_text(frame, text, x, baseline, scale, color, thickness=1):
+    cv2.putText(frame, text, (int(x), int(baseline)), HUD_FONT, scale, color,
+                thickness, cv2.LINE_AA)
+
+
+def _hud_width(text, scale, thickness=1):
+    return cv2.getTextSize(text, HUD_FONT, scale, thickness)[0][0]
+
+
+def _stream_status(stream):
+    mode = str(stream or "LOCAL").upper()
+    if mode in {"SENDING", "ONLINE", "STREAM ONLINE"}:
+        return "STREAM ONLINE", HUD_SUCCESS
+    if mode in {"CONNECTING", "RECONNECTING"}:
+        return "CONNECTING", HUD_WARNING
+    if mode == "LOCAL":
+        return "LOCAL MODE", HUD_CYAN
+    if "FAIL" in mode or "ERROR" in mode:
+        return "STREAM ERROR", HUD_ERROR
+    return mode, HUD_MUTED
+
+
 def annotate(frame, detections, fps, stream="LOCAL", ai_ready=True, locked=False):
-    accent = GREEN
-    font = cv2.FONT_HERSHEY_SIMPLEX
+    """Draw compact GODEYE AI recognition labels and the camera status strip."""
     for detection in detections:
-        x, y, width, height = detection.box
+        x, y, box_width, box_height = detection.box
         detection_locked = detection.locked if detection.track else locked
-        cv2.rectangle(frame, (x, y), (x+width, y+height), accent, 5 if detection_locked else 3)
-        marker = "  [+] LOCKED" if detection_locked else "  [+]"
-        name = f"{detection.label} #{detection.track}" if detection.track else detection.label
-        text = f"{name}{marker}  {detection.confidence:.0%}"
-        text_width, _ = cv2.getTextSize(text, font, .72, 2)[0]
-        label_x = max(0, min(x, frame.shape[1]-text_width-18))
-        label_y = min(frame.shape[0]-31, max(HUD_HEIGHT+1, y-31))
+        accent = HUD_SUCCESS if detection_locked else HUD_WARNING
+        cv2.rectangle(frame, (x, y), (x+box_width, y+box_height), accent,
+                      3 if detection_locked else 2)
+        status = "LOCKED" if detection_locked else "VERIFYING"
+        identifier = f" #{int(detection.track):02d}" if detection.track else ""
+        text = f"{detection.label.upper()}{identifier}  {status}  {detection.confidence:.0%}"
+        scale, thickness, padding = .46, 1, 7
+        text_width, text_height = cv2.getTextSize(text, HUD_FONT, scale, thickness)[0]
+        label_width = text_width+padding*2
+        label_height = text_height+padding*2
+        label_x = max(0, min(int(x), frame.shape[1]-label_width))
+        label_y = int(y)-label_height-3
+        if label_y < HUD_HEIGHT+3:
+            label_y = min(frame.shape[0]-label_height, int(y)+3)
         cv2.rectangle(frame, (label_x, label_y),
-                      (label_x+text_width+18, label_y+31), (20, 29, 39), -1)
-        cv2.putText(frame, text, (label_x+9, label_y+22),
-                    font, .72, accent, 2, cv2.LINE_AA)
+                      (label_x+label_width, label_y+label_height), HUD_PANEL, -1)
+        cv2.rectangle(frame, (label_x, label_y),
+                      (label_x+label_width, label_y+label_height), accent, 1)
+        _hud_text(frame, text, label_x+padding, label_y+padding+text_height,
+                  scale, accent, thickness)
     utc = datetime.now(timezone.utc)
     width = frame.shape[1]
-    cv2.rectangle(frame, (0, 0), (width, HUD_HEIGHT), (18, 28, 39), -1)
-    cv2.line(frame, (0, HUD_HEIGHT), (width, HUD_HEIGHT), accent, 2)
-    detection = "DRONE DETECTION" if ai_ready else "DRONE MODEL STARTING"
-    primary = (240, 246, 250)
-    secondary = (203, 220, 232)
-    cv2.putText(frame, "LIVE WEBCAM", (18, 30), font, .95, accent, 2, cv2.LINE_AA)
-    cv2.putText(frame, "SKYWATCH AI" if ai_ready is None else detection,
-                (19, 53), font, .59, secondary, 2, cv2.LINE_AA)
-    fps_text = f"{fps:.1f} FPS"
-    fps_width = cv2.getTextSize(fps_text, font, .86, 2)[0][0]
-    stream_text = f"RTSP {stream}"
-    stream_width = cv2.getTextSize(stream_text, font, .62, 2)[0][0]
-    cv2.putText(frame, fps_text, ((width-fps_width)//2, 29), font, .86, primary, 2, cv2.LINE_AA)
-    cv2.putText(frame, stream_text, ((width-stream_width)//2, 53), font, .62, secondary, 2, cv2.LINE_AA)
-    for timestamp, baseline, scale in ((utc.strftime("%H:%M:%S UTC"), 29, .76),
-                                       (utc.strftime("%Y-%m-%d"), 51, .55)):
-        time_width = cv2.getTextSize(timestamp, font, scale, 2)[0][0]
-        cv2.putText(frame, timestamp, (width-time_width-17, baseline), font, scale, primary, 2, cv2.LINE_AA)
+    cv2.rectangle(frame, (0, 0), (width, HUD_HEIGHT), HUD_PANEL, -1)
+    cv2.line(frame, (0, HUD_HEIGHT-2), (width, HUD_HEIGHT-2), HUD_CYAN, 1)
+    cv2.line(frame, (0, HUD_HEIGHT-1), (width, HUD_HEIGHT-1), HUD_RAISED, 1)
+
+    compact = width < 760
+    _hud_text(frame, "GODEYE AI", 16, 31, .66, HUD_CYAN, 2)
+    _hud_text(frame, "AI VISION RESEARCH", 17, 52, .36, HUD_MUTED, 1)
+
+    camera_x = 236 if not compact else 196
+    _hud_text(frame, "CAM-01", camera_x, 29, .46, HUD_TEXT, 1)
+    _hud_text(frame, "CAMERA ONLINE", camera_x+_hud_width("CAM-01", .46)+10, 29,
+              .36, HUD_MUTED, 1)
+    _hud_text(frame, f"{width} x {frame.shape[0]}", camera_x, 52, .40, HUD_TEXT, 1)
+    _hud_text(frame, f"{fps:.1f} FPS", camera_x+_hud_width(f"{width} x {frame.shape[0]}", .40)+12,
+              52, .40, HUD_MUTED, 1)
+
+    if not compact:
+        stream_text, stream_color = _stream_status(stream)
+        stream_x = max(width-550, camera_x+230)
+        _hud_text(frame, "STREAM", stream_x, 29, .34, HUD_MUTED, 1)
+        _hud_text(frame, stream_text, stream_x+_hud_width("STREAM", .34)+9, 29,
+                  .46, stream_color, 1)
+        recognition, recognition_color = (
+            ("STANDBY", HUD_MUTED) if ai_ready is None else
+            ("ACTIVE", HUD_SUCCESS) if ai_ready else ("STARTING", HUD_WARNING))
+        _hud_text(frame, "AI VISION", stream_x, 52, .34, HUD_MUTED, 1)
+        _hud_text(frame, recognition, stream_x+_hud_width("AI VISION", .34)+9, 52,
+                  .40, recognition_color, 1)
+
+    time_text = utc.strftime("%H:%M:%S UTC")
+    time_x = width-_hud_width(time_text, .58)-16
+    _hud_text(frame, time_text, time_x, 29, .58, HUD_TEXT, 1)
+    date_text = utc.strftime("%Y-%m-%d")
+    date_x = width-_hud_width(date_text, .40)-16
+    _hud_text(frame, date_text, date_x, 52, .40, HUD_MUTED, 1)
     return frame

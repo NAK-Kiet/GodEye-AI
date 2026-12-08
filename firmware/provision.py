@@ -1,4 +1,4 @@
-"""Provision a fresh SkyWatch device over its USB UART without a secret file."""
+"""Provision a fresh GODEYE AI device over its USB UART without a secret file."""
 import argparse
 from getpass import getpass
 import json

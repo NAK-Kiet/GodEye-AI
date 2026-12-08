@@ -28,9 +28,9 @@ function paint(now) {
   const range = Number(document.getElementById("range").value);
   context.setTransform(scale, 0, 0, scale, 200 * scale, 200 * scale);
   context.clearRect(-200, -200, 400, 400);
-  context.strokeStyle = "#35596a";
-  context.fillStyle = "#abc0ce";
-  context.font = "13px system-ui";
+  context.strokeStyle = "#243447";
+  context.fillStyle = "#94A3B8";
+  context.font = "12px 'JetBrains Mono', Consolas, monospace";
   for (let ring = 1; ring <= 4; ring++) {
     context.beginPath();
     context.arc(0, 0, ring * 40, 0, fullTurn);
@@ -51,7 +51,7 @@ function paint(now) {
     context.beginPath();
     context.moveTo(0, 0);
     context.arc(0, 0, 160, phase - trail * .035 - Math.PI / 2, phase - (trail - 1) * .035 - Math.PI / 2);
-    context.fillStyle = `rgba(82, 234, 190, ${.22 * (23 - trail) / 22})`;
+    context.fillStyle = `rgba(85, 214, 190, ${.22 * (23 - trail) / 22})`;
     context.fill();
   }
   for (const marker of markers) {
@@ -60,7 +60,7 @@ function paint(now) {
     const distance = marker.range / range * 160;
     context.beginPath();
     context.arc(distance * Math.cos(angle), distance * Math.sin(angle), 4, 0, fullTurn);
-    context.fillStyle = "#f7c774";
+    context.fillStyle = "#F59E0B";
     context.fill();
   }
   requestAnimationFrame(paint);

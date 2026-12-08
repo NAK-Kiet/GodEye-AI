@@ -1,7 +1,7 @@
 # Drone detector training
 
 This folder adds a reproducible pipeline for evaluating and fine-tuning the one-class `drone`
-detector used by SkyWatch. It downloads the public training data behind the bundled
+detector used by GODEYE AI. It downloads the public training data behind the bundled
 `pnt2110/anti_done` model, validates it, evaluates a model on a test split, and exports a new
 ONNX file for the live pipeline.
 
@@ -229,6 +229,23 @@ the 480/640 ONNX models, metrics, and all 24 dataset parts (2,429,003,473 bytes,
 ```
 
 Metrics are written to `training/runs/<model>-<split>.json`.
+
+### Recognition report (precision, recall, duplicates, IoU, false positives)
+
+`recognition_report.py` measures the exported ONNX file with the same letterbox pass as the live
+code, then plain NMS. It reports precision, recall, duplicate boxes, mean/median IoU, and
+negative-control false fires, including the live pipeline's box fusion at the shipped gate:
+
+```powershell
+.\.venv\Scripts\python.exe training\recognition_report.py `
+    --model models\drone-yolo11n-finetuned-640.onnx `
+    --negatives training\confusers training\negatives\val2017 training\hard_negatives `
+    --pipeline --out training\runs\recognition-report-640.json
+```
+
+Use `--limit` / `--negative-limit` and `--stride` for a quick subset. With `--pipeline` the same
+negatives are also scored through `DroneDetector.detect`, so the difference shows the cost of the
+live fusion/ROI heuristics.
 
 ## Train and export
 

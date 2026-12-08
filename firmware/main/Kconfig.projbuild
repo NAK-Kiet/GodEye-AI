@@ -1,4 +1,4 @@
-menu "SkyWatch bench hardware"
+menu "GODEYE AI bench hardware"
     config SKYWATCH_TRIGGER_GPIO
         int "Ultrasonic trigger GPIO (-1 leaves sensor disabled)"
         range -1 63

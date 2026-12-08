@@ -1,4 +1,4 @@
-"""Own, start and supervise the SkyWatch services on Windows."""
+"""Own, start and supervise the GODEYE AI services on Windows."""
 import argparse
 from contextlib import ExitStack
 import _thread
@@ -271,7 +271,7 @@ def launch(args):
         own_windows_job()
     except OSError as error:
         raise RuntimeError(f"Could not create the Windows process cleanup job ({error.winerror}).") from None
-    with exclusive_file(RUNTIME / "launcher.lock", "SkyWatch launcher"):
+    with exclusive_file(RUNTIME / "launcher.lock", "GODEYE AI launcher"):
         require_port_free(args.port)
         if args.radar_stream_path:
             require_port_free(RADAR_PORT)
@@ -297,7 +297,7 @@ def launch(args):
             del rtsp, mqtt
             state = wait_ready(args, children, parent, started, require_camera=True)
             url = f"http://127.0.0.1:{args.port}/" + ("?bench=1" if mqtt_enabled else "")
-            print(f"SkyWatch {args.mode} dashboard: {url}   |   Ctrl+C to stop", flush=True)
+            print(f"GODEYE AI {args.mode} dashboard: {url}   |   Ctrl+C to stop", flush=True)
             if mqtt_enabled:
                 print(f"Factory-AIoT MQTT: {'connected' if state['mqtt'] else 'connecting'}", flush=True)
             if not args.no_browser:
@@ -363,6 +363,6 @@ if __name__ == "__main__":
         try:
             launch(parser.parse_args())
         except KeyboardInterrupt:
-            print("SkyWatch stopped.", flush=True)
+            print("GODEYE AI stopped.", flush=True)
         except (OSError, RuntimeError, psutil.Error) as error:
-            raise SystemExit(f"SkyWatch startup or service error. {error}") from None
+            raise SystemExit(f"GODEYE AI startup or service error. {error}") from None

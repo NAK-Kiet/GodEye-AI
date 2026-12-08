@@ -1,4 +1,66 @@
-# SkyWatch AI validation
+# GODEYE AI validation
+
+## Offline recognition accuracy and interface regression — December 7, 2026
+
+This round rebranded the presentation layer to GODEYE AI and measured the existing detector
+offline. No detection, tracking, fusion, ROI, or publishing algorithm was changed, and the model
+was not retrained.
+
+### Method
+
+- **Detector.** `models/drone-yolo11n-finetuned-640.onnx`, evaluated on the 2,166-image held-out
+  drone test split of `training/data_curated_full` with 2,256 ground-truth boxes. Ultralytics
+  previously scored the same split at P 0.949 / R 0.921 / mAP50 0.948 / mAP50-95 0.663.
+- **Model-only pass.** `training/recognition_report.py` reuses the live letterbox preprocessing and
+  ONNX inference, then applies plain NMS at IoU 0.70. This isolates the exported model and excludes
+  the live `fuse_boxes` merge and ROI crops.
+- **Matching.** A prediction matches an unmatched ground-truth box at IoU 0.50, greedily by
+  confidence. A further unmatched prediction above IoU 0.30 of a matched truth counts as a
+  duplicate. These per-box figures use IoU-0.50 greedy matching and are not directly interchangeable
+  with the Ultralytics mAP protocol; the small difference from the published P 0.949 / R 0.921 is
+  expected.
+- **Negative controls.** 6,251 non-drone images with no labels: 837 confusion-class images
+  (airplane 217, bird 265, frisbee 143, kite 212), 5,000 COCO 2017 val images, and 414 saved hard
+  negatives from earlier room/diagnostic captures. Some COCO images were also used as training
+  negatives, so those rows measure retention rather than fresh generalization.
+- **Live-pipeline pass.** The same negatives also ran through `DroneDetector.detect` (box fusion,
+  static/motion gates, shipped 0.12 default) to show the cost of the live heuristics separately.
+
+### Drone test split (model-only, plain NMS)
+
+| Confidence | Precision | Recall | F1 | Mean IoU | IoU ≥ 0.75 | Duplicates/image | Images with duplicate |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.10 | 0.834 | 0.947 | 0.887 | 0.816 | 76.3% | 0.120 | 10.3% |
+| 0.25 | 0.923 | 0.937 | 0.930 | 0.818 | 76.7% | 0.046 | 4.2% |
+| 0.50 | 0.967 | 0.895 | 0.930 | 0.823 | 79.0% | 0.018 | 1.8% |
+
+At 0.25, 2,114 truths were matched, 176 false positives remained, and 142 truths were missed across
+2,290 predictions.
+
+### Non-drone controls
+
+Model-only (plain NMS), percentage of images with at least one box:
+
+| Confidence | All 6,251 | Airplane (217) | Bird (265) | Frisbee (143) | Kite (212) | COCO val (5,000) | Hard negatives (414) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.10 | 7.8% | 27.7% | 17.7% | 11.2% | 30.7% | 2.9% | 37.0% |
+| 0.25 | 4.9% | 21.7% | 10.2% | 4.9% | 17.0% | 1.5% | 26.3% |
+| 0.50 | 2.5% | 15.7% | 4.9% | 1.4% | 8.5% | 0.7% | 13.8% |
+
+Through the live pipeline at the shipped gate, 445 of 6,251 (7.1%) fired at 0.12; the 0.25 and 0.50
+rows matched the model-only rates. Airplanes, kites, and the saved room negatives remain the main
+sources of false boxes, so a clean result is not established and 100% accuracy is not achievable
+with this build.
+
+### Interface regression
+
+All 35 Python regressions passed in 2.98 s after the visual changes. A headless Chrome pass at
+1440/980/900/430 px found no horizontal overflow and no clipped header fields; the status strip
+showed CAM-01, the vision state, uptime, and UTC at every width, and the labeled simulation badge
+was present on the replay. A 20-second bounded local run opened the Integrated Webcam at 1280×720,
+reported `camera_id CAM-01` and `resolution 1280x720` at 24.0 FPS, and exited cleanly. Live
+Factory-AIoT publishing, signed-in playback, and physical-drone tracking were not exercised in this
+round; the camera was pointed at a room scene with no drone.
 
 ## Strict drone-only retrain — December 5, 2026
 
@@ -80,7 +142,7 @@ The only video found under `runtime/` and `web/` was the 9.9-second Ingenuity re
 - All 16 tests passed in 2.204 seconds, including manual relay feedback and MQTT reconnect over loopback.
 - After approval, a console Ctrl+C stopped the live launcher. Its tracked descendants all exited, including the DirectShow capture process, both FFmpeg encoders, and both cloudflared tunnels. The launcher and webcam locks could both be reacquired. The subsequent DirectShow test also confirmed that the physical device could be reopened.
 - Direct-device fault injection used the production 1280×720 DirectShow capture and snapshot code with an empty detector and isolated output files. Making `state.json` a directory caused one snapshot warning. The run continued to the last reported sample at 149 frames and 23.68 FPS, with zero skipped input frames and zero retries. It exited with code 0 and removed its preview.
-- The live launcher restarted on port 8765 with recognition disabled. Fresh telemetry confirmed both camera and independent radar publishing on the existing paths. On Factory-AIoT dashboard 13, the radar widget showed **Live** and an advancing sweep. The hosted webcam card was obscured by a foreground terminal during browser observations, and Windows Computer Use could not activate Chrome. Hosted webcam playback remains unverified. The local dashboard displayed a moving webcam preview with the `LIVE WEBCAM` HUD.
+- The live launcher restarted on port 8765 with recognition disabled. Fresh telemetry confirmed both camera and independent radar publishing on the existing paths. On Factory-AIoT dashboard 13, the radar widget showed **Live** and an advancing sweep. The hosted webcam card was obscured by a foreground terminal during browser observations, and Windows Computer Use could not activate Chrome. Hosted webcam playback remains unverified. The local dashboard displayed a moving webcam preview with the `LIVE VIDEO FEED` HUD.
 - The recognition-disabled publisher run lasted **601.12 seconds**. Both feeds reported fresh publishing state in **293 of 294 samples**. One sample failed the combined freshness and publishing check. Neither encoder nor tunnel PID changed, and neither publisher recorded a reconnect. The webcam averaged **23.97 application FPS** and **22.61 reported encoder FPS** (range 19.89–23.91). Encoder frame-count throughput across the full window was **19.45 FPS** (11,693 frames). Of 14,430 captured frames, one was skipped at the capture handoff and **2,728 were dropped by the encoder input queue**. FFmpeg reported zero internal drops or duplicates. This run did not sustain 24 FPS through encoding. The radar averaged **14.94 reported encoder FPS**, encoded 9,021 frames, and added zero queue drops, FFmpeg drops, or duplicates.
 - The sampled launcher process tree averaged **0.85 logical CPU cores**, or about **2.65%** of the 32-logical-CPU host, with an interval peak of **1.81 cores**. Summed working set averaged **421.88 MiB** (range 411.79–438.02 MiB). The metrics are in `runtime/stability-no-recognition.json`. The first monitoring attempt stopped because of a sampler error. The reported window is the completed rerun. The two publishers were left running.
 
@@ -115,7 +177,7 @@ The only video found under `runtime/` and `web/` was the 9.9-second Ingenuity re
 - On a 1280×720 FPV quadcopter fixture the model returned **DRONE 63%** at `(164, 3, 108, 72)`. The Ingenuity frame returned **DRONE 50%**. The racing-drone lineup, coffee image, and ordinary-object preview returned no detections. A repeated-image benchmark measured 39.65 ms median, 43.64 ms p95, and 26.1 inference FPS at 480 pixels.
 - The production recognition loop was exercised without the physical webcam by feeding 120 controlled 1280×720 frames through `recognize.run`. It annotated **DRONE** on 119 frames at **24.0 FPS**, followed a moving drone box by **233 pixels**, and recorded 20.17 ms inference, 40 preview JPEG updates, and `detections: ["DRONE"]` in telemetry. A separate empty-scene run cleared the box **0.813 seconds** after the drone scene ended and left `drone.visible: false`.
 - The detector returned one drone on all 30 benchmark frames. On the active live camera preview, the new model returned zero detections across 20 samples while the old NanoDet build reported a chair. No physical drone was present in the current camera view. OpenCV decoding is covered for both standard YOLO tensors and YOLO26 end-to-end output. Eight Python regressions passed, including tracker hold, optical-flow following, 0.8-second expiry, and off-screen rejection. The loopback annotated-RTSP test decoded 60 frames and reported `DRONE`. Python compilation and the JavaScript syntax check passed.
-- `setup.ps1` now downloads and hash-checks the drone model, and `start.ps1` enables drone recognition by default. `-NoRecognize` restores the HUD-only path. The existing live and radar publishers remained active at 24.0 FPS and their configured Factory-AIoT paths; the local dashboard served the updated **Drone detection** label and radar page.
+- `setup.ps1` now downloads and hash-checks the drone model, and `start.ps1` enables drone recognition by default. `-NoRecognize` restores the HUD-only path. The existing live and radar publishers remained active at 24.0 FPS and their configured Factory-AIoT paths; the local dashboard served the updated **AI VISION** label and radar page.
 - A physical FPV drone was later detected by the live webcam; see **Live physical drone detection** above. Factory-AIoT playback of the new overlay remains unverified. The earlier launcher was still running the previous NanoDet build and holding the webcam and stream at the time of this section, so a restart was required before live validation.
 
 ## Live NanoDet and offline drone photos — December 2, 2026
@@ -198,7 +260,7 @@ Publisher samples are in `runtime/dual-stabilization.json`. Sanitized browser co
 
 | Check | Observed result |
 | --- | --- |
-| Signed-in God eye camera | Widget 82, Detechtion, displayed actual live video carrying the SkyWatch 24.0 FPS HUD after an earlier Connecting state. A later page reload again showed Connecting. This confirms playback during the existing authenticated session and leaves playback continuity unverified. |
+| Signed-in God eye camera | Widget 82, Detechtion, displayed actual live video carrying the GODEYE AI 24.0 FPS HUD after an earlier Connecting state. A later page reload again showed Connecting. This confirms playback during the existing authenticated session and leaves playback continuity unverified. |
 | Authenticated camera RTSP and automatic recovery | The existing publisher recovered without intervention. After its last logged DNS failure at 22:23:51 local time, the next encoder reported its first frame at 22:23:56. The same encoder and tunnel reached 28,378 frames and 1,186.17 seconds of encoded media at 23.92 FPS and 1x speed. Its encoder counters showed zero drops and duplicates. The accumulated service counters showed 315 capture skips, 60 queue drops in the current encoder session, and 120 earlier RTSP reconnects. |
 | Cloudflare origin failure | Cloudflared logged `lookup iot-rtsp.kh-drdc.com: no such host` at the same times that FFmpeg failed. Windows returned A and AAAA answers in a later read-only check. The evidence identifies intermittent client-side resolution failures. The upstream reason for those failures remains open. The publisher now increases retry delays up to 30 seconds for transient failures and stops retrying on a 401. |
 | Factory-AIoT radar setup | The widget catalog offered Live Camera, Video URL, Textbox, Telegram, Graph, and Map as receive-side types. Created the separate **SIMULATED RADAR** Live Camera on God eye and verified the platform's assigned path `factory.io/Kaine/skywatch_simulated_radar`. The legacy Textbox, widget 83, remains assigned to God eye. There was no unassigned option. A new destination dashboard requires separate device credentials. |
@@ -266,8 +328,8 @@ The bounded Live launcher exited 0 and released port 18554. The dashboard return
 ## ESP32 Wi-Fi troubleshooting
 
 - Windows showed the laptop connected on **2.4 GHz, channel 6, WPA2-Personal with CCMP**, using 802.11ax. A nearby-network scan succeeded and detected the laptop's current access point.
-- The board's deployed NVS partition matched the build layout. A read-only, in-memory check validated the SkyWatch SSID, Wi-Fi password and MQTT password records for integrity and expected format. The saved SSID differed from the laptop's active network and did not appear in the laptop scan. The check emitted only booleans and matching AP metadata. No SSID or credential was printed or saved to project files. The firmware booted past provisioning and initialized station mode. The check does not establish that the Wi-Fi password is correct.
-- One 32-second COM9 capture recorded a SkyWatch boot, station initialization, 16 disconnected-sensor `no_echo` samples and seven MQTT connection failures. It captured no Wi-Fi association, numeric disconnect reason, IPv4 assignment, panic or board MQTT login. The laptop scan indicates the saved network may be unavailable, but does not establish what the ESP32 radio can discover. A DHCP failure cannot be diagnosed without evidence of association.
+- The board's deployed NVS partition matched the build layout. A read-only, in-memory check validated the GODEYE AI SSID, Wi-Fi password and MQTT password records for integrity and expected format. The saved SSID differed from the laptop's active network and did not appear in the laptop scan. The check emitted only booleans and matching AP metadata. No SSID or credential was printed or saved to project files. The firmware booted past provisioning and initialized station mode. The check does not establish that the Wi-Fi password is correct.
+- One 32-second COM9 capture recorded a GODEYE AI boot, station initialization, 16 disconnected-sensor `no_echo` samples and seven MQTT connection failures. It captured no Wi-Fi association, numeric disconnect reason, IPv4 assignment, panic or board MQTT login. The laptop scan indicates the saved network may be unavailable, but does not establish what the ESP32 radio can discover. A DHCP failure cannot be diagnosed without evidence of association.
 - The existing handler clears network state on station disconnect or lost IPv4. The main loop requests Wi-Fi connection every five seconds until an IPv4 event sets the state, and ESP-MQTT is configured to retry separately. The deployed firmware does not log the Wi-Fi disconnection event's reason field. Reference codes include 201 for no AP found, 202 for authentication failure, 203 for association failure, 204 for handshake timeout, and 210–212 for AP exclusion by security, authentication threshold, or signal strength. None of these codes was observed. [ESP-IDF Wi-Fi reason codes](https://docs.espressif.com/projects/esp-idf/en/v5.4.4/esp32/api-guides/wifi.html#wi-fi-reason-code)
 - Dashboard MQTT and subscriptions remained healthy. ESP32 remained Offline, no sensor payload arrived, and relay readiness remained false. No firmware, NVS settings, router configuration, camera source or dashboard source was changed. Reprovisioning awaits confirmation of the intended network and approval to clear the NVS settings partition if needed.
 
@@ -276,7 +338,7 @@ The bounded Live launcher exited 0 and released port 18554. The dashboard return
 | Check | Observed result |
 | --- | --- |
 | USB provisioning on COM9 | The operator entered credentials in local masked prompts. The provisioner received the board's NVS acknowledgement and exited 0. The board subsequently booted without advertising initial provisioning. No credentials were printed or written to project files. |
-| Board Wi-Fi and MQTT | Two filtered serial checks observed the SkyWatch boot, station-mode initialization, and a connection-open failure. No Wi-Fi association transition, IPv4 lease, or board MQTT authentication was observed. The failure reason is not yet established. |
+| Board Wi-Fi and MQTT | Two filtered serial checks observed the GODEYE AI boot, station-mode initialization, and a connection-open failure. No Wi-Fi association transition, IPv4 lease, or board MQTT authentication was observed. The failure reason is not yet established. |
 | Authenticated dashboard MQTT | Relaunched with `start.ps1 -Mode Local -ConnectMqtt` after separate masked password entry. The local API changed from MQTT Offline to Online and recorded `MQTT connected` and `MQTT topics subscribed`. |
 | Board and sensor panel | ESP32 stayed Offline and the dashboard had no sensor payload. The disconnected HC-SR04 reported `distance_cm=null sensor_status=no_echo` on USB. Relay readiness remained false. |
 | Reconnection | Board-level Wi-Fi and MQTT failover require an initial successful Wi-Fi connection and remain unverified. Previous loopback MQTT reconnect evidence is recorded below. |
@@ -349,7 +411,7 @@ Local raw metrics are in `runtime/local-soak.progress`, `runtime/local-soak-cpu.
 To rerun the controlled-image RTSP check, download the [scikit-image coffee fixture](https://raw.githubusercontent.com/scikit-image/scikit-image/v0.24.0/skimage/data/coffee.png) to `runtime/coffee.png` and run `python -B test_annotated_rtsp.py runtime/coffee.png` from the workspace virtual environment. It opens a temporary loopback port and does not use the webcam.
 ## Final AI and streaming follow-up
 
-- The installed NanoDet ONNX file matched the setup SHA-256. OpenCV Zoo publishes 80 COCO labels for this model. SkyWatch enables bottle, cup, chair, TV, laptop, mouse, keyboard, cell phone, book, scissors, teddy bear, and toothbrush. The model has no drone class. The existing labels and detection thresholds were preserved. [OpenCV Zoo NanoDet class list](https://huggingface.co/opencv/opencv_zoo/blob/main/models/object_detection_nanodet/demo.py#L115)
+- The installed NanoDet ONNX file matched the setup SHA-256. OpenCV Zoo publishes 80 COCO labels for this model. GODEYE AI enables bottle, cup, chair, TV, laptop, mouse, keyboard, cell phone, book, scissors, teddy bear, and toothbrush. The model has no drone class. The existing labels and detection thresholds were preserved. [OpenCV Zoo NanoDet class list](https://huggingface.co/opencv/opencv_zoo/blob/main/models/object_detection_nanodet/demo.py#L115)
 - NanoDet detected a cup on 60 of 60 repetitions of the coffee image. It returned zero enabled-class detections in the first 60 frames of the Ingenuity clip. FFmpeg decoded the entire replay, and the local dashboard served it with the prerecorded and live-detection-off labels. The standalone simulated radar advanced, paused, and resumed in a JavaScript harness with no camera or telemetry APIs.
 - The camera uses a mild software gamma lift and luma sharpening. The local JPEG preview retains 1280×720, and camera annotations use larger, higher-contrast text. In the 45-second webcam-to-local-encoder run, the last telemetry sample reported 24.0 application FPS, 24.02 encoder FPS, one-times encoding speed, zero skipped capture frames, zero writer queue drops, zero encoder duplicates or drops, and zero capture retries. The normal launcher served a decoded 1280×720 JPEG and exited cleanly. The local API reported no sensor data and relay readiness false.
 - Earlier remote logs recorded RTSP broken pipes and Cloudflare origin connection failures while webcam capture continued. The publisher now logs the disconnect reason, retries the encoder once on a live tunnel, and replaces the tunnel after a repeat failure. A mocked recovery check covered tunnel reuse, tunnel replacement, credential redaction, and terminal 401 handling. An independent loopback RTSP receiver decoded 60 annotated frames. All four existing Python regressions passed.

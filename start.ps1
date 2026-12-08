@@ -79,7 +79,7 @@ try {
     & $python @arguments
     $exitCode = $LASTEXITCODE
 } catch {
-    [Console]::Error.WriteLine("SkyWatch startup failed. " + $_.Exception.Message)
+    [Console]::Error.WriteLine("GODEYE AI startup failed. " + $_.Exception.Message)
 } finally {
     foreach ($name in $addedSecrets) {
         [Environment]::SetEnvironmentVariable($name, $null, 'Process')

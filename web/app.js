@@ -4,14 +4,32 @@ const byId = (id) => document.getElementById(id);
 const showBench = new URLSearchParams(location.search).get("bench") === "1";
 if (showBench) for (const element of document.querySelectorAll("[data-bench]")) element.hidden = false;
 const relayButtons = document.querySelectorAll("button[data-state]");
+const TONES = ["tone-neutral", "tone-success", "tone-warning", "tone-error", "tone-cyan"];
 let posting = false;
 let commandError = "";
 let previewActive = false;
 
+function setTone(node, tone) {
+  node.classList.remove(...TONES);
+  node.classList.add(`tone-${tone}`);
+}
+
 function connection(id, online) {
   const node = byId(id);
-  node.textContent = online ? "Online" : "Offline";
+  if (!node) return;
+  node.textContent = online ? "ONLINE" : "OFFLINE";
   node.dataset.online = String(online);
+  setTone(node, online ? "success" : "neutral");
+}
+
+function padId(value) {
+  return String(value ?? "").padStart(2, "0");
+}
+
+function updateClock() {
+  const now = new Date();
+  byId("utc-clock").textContent = now.toISOString().slice(11, 19);
+  byId("utc-date").textContent = now.toISOString().slice(0, 10);
 }
 
 function render(status) {
@@ -20,21 +38,33 @@ function render(status) {
     .map((value) => String(value).padStart(2, "0")).join(":");
   const vision = status.vision;
   previewActive = ["publishing", "connecting", "publish failed", "local recognition"].includes(vision.status);
-  byId("vision").textContent = {
-    publishing: "Active", connecting: "Active", "publish failed": "Active", "local recognition": "Active",
-    stopped: "Stopped", stale: "Telemetry stale", idle: "Idle",
-  }[vision.status] || "Unknown";
+  const camera = {
+    publishing: ["ONLINE", "success"], connecting: ["CONNECTING", "warning"],
+    "publish failed": ["ONLINE", "success"], "local recognition": ["ONLINE", "success"],
+    stopped: ["OFFLINE", "neutral"], stale: ["STALE", "warning"], idle: ["STANDBY", "neutral"],
+  }[vision.status] || ["UNKNOWN", "neutral"];
+  byId("vision").textContent = camera[0];
+  setTone(byId("vision"), camera[1]);
+
+  const recognition = !vision.recognition_enabled ? ["STANDBY", "neutral"]
+    : vision.status === "stopped" ? ["OFFLINE", "neutral"]
+    : vision.status === "stale" ? ["STALE", "warning"]
+    : previewActive ? ["ACTIVE", "success"] : ["STANDBY", "neutral"];
+  byId("recognition-status").textContent = recognition[0];
+  setTone(byId("recognition-status"), recognition[1]);
+
   byId("fps").textContent = previewActive && Number.isFinite(vision.fps)
     ? `${vision.fps.toFixed(1)} FPS` : "—";
+  byId("resolution").textContent = vision.resolution || "—";
   byId("recognition-results").hidden = vision.recognition_enabled !== true;
   const drone = vision.drone;
   const drones = Array.isArray(vision.drones) ? vision.drones : [];
   byId("objects").textContent = !previewActive ? "—"
     : drones.length > 1
-      ? `${drones.length} DRONES · ${drones.filter((item) => item.locked).length} locked`
+      ? `${drones.length} DRONES · ${drones.filter((item) => item.locked).length} LOCKED`
       : drone?.visible && Number.isFinite(drone.confidence)
-        ? `DRONE${drone.id ? ` #${drone.id}` : ""} ${Math.round(drone.confidence * 100)}%${drone.tracking ? " · tracking" : ""}`
-        : "None detected";
+        ? `DRONE${drone.id ? ` #${padId(drone.id)}` : ""} ${Math.round(drone.confidence * 100)}% · ${drone.locked ? "LOCKED" : "VERIFYING"}${drone.tracking ? " · TRACKING" : ""}`
+        : "NONE DETECTED";
   const history = Array.isArray(vision.detection_history) ? vision.detection_history : [];
   const locks = history.filter((item) => item.event === "lock").slice(-8).reverse();
   byId("detections").replaceChildren(...locks.map((item) => {
@@ -42,19 +72,37 @@ function render(status) {
     const time = document.createElement("time");
     time.dateTime = item.at;
     time.textContent = new Date(item.at).toLocaleTimeString();
-    const label = `DRONE #${item.id} · ${Math.round((item.confidence || 0) * 100)}%` +
-      (Number.isFinite(item.range_m) ? ` · ~${item.range_m.toFixed(0)} m` : "") +
-      (Number.isFinite(item.bearing_deg) ? ` · ${item.bearing_deg.toFixed(0)}°` : "");
-    row.append(time, item.snapshot
-      ? Object.assign(document.createElement("a"), {textContent: label, href: `/detections/${encodeURIComponent(item.snapshot)}`, target: "_blank", rel: "noopener"})
-      : label);
+    const identity = document.createElement(item.snapshot ? "a" : "span");
+    identity.className = "detection-id";
+    identity.textContent = `DRONE #${padId(item.id)}`;
+    if (item.snapshot) {
+      identity.href = `/detections/${encodeURIComponent(item.snapshot)}`;
+      identity.target = "_blank";
+      identity.rel = "noopener";
+    }
+    const confidence = document.createElement("span");
+    confidence.className = "detection-confidence";
+    confidence.textContent = Number.isFinite(item.confidence) ? `${Math.round(item.confidence * 100)}%` : "—";
+    const detail = document.createElement("span");
+    detail.className = "detection-detail";
+    detail.textContent = [
+      Number.isFinite(item.range_m) ? `~${item.range_m.toFixed(0)} m` : "",
+      Number.isFinite(item.bearing_deg) ? `${item.bearing_deg.toFixed(0)}°` : "",
+    ].filter(Boolean).join(" · ");
+    row.append(time, identity, confidence);
+    if (detail.textContent) row.append(detail);
     return row;
   }));
   byId("detections-empty").hidden = locks.length > 0;
-  byId("stream").textContent = vision.publish_error || ({
-    publishing: "Publishing", connecting: "Connecting", "local recognition": "Local only",
-    stopped: "Stopped", stale: "Telemetry stale", idle: "Awaiting publisher telemetry",
-  }[vision.status] || "Unknown");
+
+  const stream = vision.publish_error ? ["ERROR", "error"] : {
+    publishing: ["ONLINE", "success"], connecting: ["CONNECTING", "warning"],
+    "local recognition": ["LOCAL MODE", "cyan"], stopped: ["OFFLINE", "neutral"],
+    stale: ["STALE", "warning"], idle: ["AWAITING", "neutral"],
+  }[vision.status] || ["UNKNOWN", "neutral"];
+  byId("stream").textContent = vision.publish_error || stream[0];
+  setTone(byId("stream"), vision.publish_error ? "error" : stream[1]);
+
   if (showBench) renderBench(status);
   const events = showBench ? status.events : status.events.filter((event) => event.message.startsWith("Recognition "));
   byId("events").replaceChildren(...events.map((event) => {
@@ -62,7 +110,7 @@ function render(status) {
     const time = document.createElement("time");
     time.dateTime = event.timestamp;
     time.textContent = new Date(event.timestamp).toLocaleTimeString();
-    row.append(time, showBench ? event.message : event.message.replace(/^Recognition /, "Webcam "));
+    row.append(time, showBench ? event.message : event.message.replace(/^Recognition /, "AI Vision "));
     return row;
   }));
   byId("events-empty").hidden = events.length > 0;
@@ -101,9 +149,14 @@ async function update() {
     byId("sensor").textContent = "Sensor data unavailable";
     byId("relay").textContent = "—";
     byId("fps").textContent = "—";
+    byId("resolution").textContent = "—";
     byId("objects").textContent = "—";
-    byId("vision").textContent = "Unavailable";
-    byId("stream").textContent = "Dashboard disconnected";
+    byId("vision").textContent = "UNAVAILABLE";
+    setTone(byId("vision"), "error");
+    byId("recognition-status").textContent = "OFFLINE";
+    setTone(byId("recognition-status"), "error");
+    byId("stream").textContent = "DASHBOARD OFFLINE";
+    setTone(byId("stream"), "error");
     byId("command").textContent = "Dashboard server unreachable";
   }
 }
@@ -134,6 +187,8 @@ async function poll() {
   await update();
   setTimeout(poll, 1000);
 }
+updateClock();
+setInterval(updateClock, 1000);
 poll();
 
 const preview = byId("preview");

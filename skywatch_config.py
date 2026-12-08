@@ -1,4 +1,4 @@
-"""Factory-AIoT configuration and SkyWatch's proposed device contract."""
+"""Factory-AIoT configuration and GODEYE AI's proposed device contract."""
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent

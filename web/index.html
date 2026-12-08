@@ -3,75 +3,111 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SkyWatch AI</title>
+  <title>GODEYE AI | AI Vision Research Platform</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
   <script src="/radar.js" defer></script>
 </head>
 <body>
   <header class="masthead">
-    <div><h1>SkyWatch <span>AI</span></h1><p>Drone workshop</p></div>
-    <dl class="connections">
-      <div data-bench hidden><dt>MQTT</dt><dd class="connection" id="mqtt">Offline</dd></div>
-      <div data-bench hidden><dt>ESP32</dt><dd class="connection" id="esp32">Offline</dd></div>
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="11"/><circle cx="16" cy="16" r="4"/><path d="M16 1v6M16 25v6M1 16h6M25 16h6"/></svg></span>
+      <div>
+        <h1>GODEYE <span>AI</span></h1>
+        <p class="subtitle">AI Vision Research Platform</p>
+      </div>
+    </div>
+    <dl class="system-strip">
+      <div><dt>CAMERA</dt><dd>CAM-01</dd></div>
+      <div><dt>AI VISION</dt><dd id="recognition-status" class="tone-neutral">STANDBY</dd></div>
       <div><dt>UPTIME</dt><dd id="uptime">00:00:00</dd></div>
+      <div class="clock"><dt>UTC</dt><dd id="utc-clock">--:--:--</dd><dd id="utc-date" class="clock-date">----</dd></div>
+      <div data-bench hidden><dt>MQTT</dt><dd id="mqtt" class="tone-neutral">OFFLINE</dd></div>
+      <div data-bench hidden><dt>ESP32</dt><dd id="esp32" class="tone-neutral">OFFLINE</dd></div>
     </dl>
   </header>
+
   <main>
     <section class="camera card">
-      <div class="section-head"><h2>Live webcam</h2><a href="https://iot-webrtc.kh-drdc.com/factory.io/Kaine/esp32_object_detechtion" target="_blank" rel="noopener">Open player</a></div>
+      <div class="section-head">
+        <div><span class="eyebrow">CAM-01</span><h2>LIVE VIDEO FEED</h2></div>
+        <a href="https://iot-webrtc.kh-drdc.com/factory.io/Kaine/esp32_object_detechtion" target="_blank" rel="noopener">Open player</a>
+      </div>
       <div class="camera-view">
         <img id="preview" alt="Live feed from the integrated webcam" hidden>
         <span id="preview-state">Awaiting the integrated webcam</span>
       </div>
       <dl class="camera-stats">
-        <div><dt>Webcam</dt><dd id="vision">Idle</dd></div>
-        <div><dt>Frame rate</dt><dd id="fps">—</dd></div>
-        <div><dt>Stream health</dt><dd id="stream">—</dd></div>
-        <div id="recognition-results" hidden><dt>Drone detection</dt><dd id="objects">—</dd></div>
+        <div><dt>CAMERA STATUS</dt><dd id="vision" class="tone-neutral">STANDBY</dd></div>
+        <div><dt>FRAME RATE</dt><dd id="fps">—</dd></div>
+        <div><dt>RESOLUTION</dt><dd id="resolution">—</dd></div>
+        <div><dt>STREAM</dt><dd id="stream">—</dd></div>
+        <div id="recognition-results" hidden><dt>AI VISION</dt><dd id="objects">—</dd></div>
       </dl>
     </section>
-    <section class="card event-log detection-history">
-      <div class="section-head"><h2>Detection history</h2><span class="sim">LOCAL</span></div>
-      <p id="detections-empty">No drone locks recorded yet</p>
+
+    <section class="card detection-history">
+      <div class="section-head">
+        <div><span class="eyebrow">VERIFIED LOCKS</span><h2>RECOGNITION HISTORY</h2></div>
+        <span class="badge local">LOCAL</span>
+      </div>
+      <p class="note">Lock events from the live camera. Confidence values are model outputs and should be verified before action.</p>
+      <p id="detections-empty" class="empty">No drone locks recorded yet</p>
       <ol id="detections"></ol>
     </section>
-    <section class="card radar">
-      <div class="section-head"><h2>Radar</h2><span class="sim">SIMULATED RADAR</span></div>
-      <canvas id="radar" width="400" height="400" aria-label="Simulated radar with range rings, angle markings, a sweeping beam and three demonstration markers"></canvas>
-      <div class="radar-controls">
-        <label>Range <select id="range"><option value="100">100 m</option><option value="200" selected>200 m</option><option value="400">400 m</option></select></label>
-        <button id="scan" type="button">Pause scan</button>
-      </div>
-    </section>
+
     <section class="card flight-replay">
-      <div class="section-head"><h2>Ingenuity flight replay</h2><span class="sim">PRERECORDED</span></div>
+      <div class="section-head">
+        <div><span class="eyebrow">PRERECORDED</span><h2>INGENUITY FLIGHT REPLAY</h2></div>
+        <span class="badge simulated">SIMULATION</span>
+      </div>
       <div class="replay-view">
         <div class="replay-frame">
           <video id="flight-replay" controls controlslist="nofullscreen" disablepictureinpicture playsinline loop preload="metadata" src="/media/ingenuity.mp4"></video>
           <span id="flight-box" aria-hidden="true" hidden></span>
         </div>
         <span class="replay-overlay">ILLUSTRATIVE OVERLAY &bull; LIVE DETECTION OFF</span>
+        <span class="simulation-lock" aria-label="Simulation lock badge">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></svg>
+          DRONE #01 <i>|</i> LOCKED <i>|</i> SIMULATION
+        </span>
       </div>
       <a href="https://science.nasa.gov/resource/mastcam-z-video-of-ingenuity-taking-off-and-landing/" target="_blank" rel="noopener">Footage credit: NASA/JPL-Caltech/ASU/MSSS</a>
     </section>
+
+    <section class="card radar">
+      <div class="section-head">
+        <div><span class="eyebrow">SIMULATED</span><h2>SIMULATED RADAR</h2></div>
+        <span class="badge simulated">SIMULATION</span>
+      </div>
+      <canvas id="radar" width="400" height="400" aria-label="Simulated radar with range rings, angle markings, a sweeping beam and three demonstration markers"></canvas>
+      <div class="radar-controls">
+        <label>Range <select id="range"><option value="100">100 m</option><option value="200" selected>200 m</option><option value="400">400 m</option></select></label>
+        <button id="scan" type="button">Pause scan</button>
+      </div>
+    </section>
+
     <details class="card bench-hardware" data-bench hidden>
       <summary>Optional bench hardware</summary>
-    <section class="instrument" id="distance-panel" hidden>
-      <h2>Ultrasonic distance</h2>
-      <output class="reading" id="distance">—</output>
-      <p id="sensor">Awaiting physical sensor</p>
-    </section>
-    <section class="instrument">
-      <h2>Status indicator</h2>
-      <output class="reading" id="relay">—</output>
-      <div class="buttons"><button disabled data-state="on">Turn on</button><button disabled data-state="off">Turn off</button></div>
-      <p id="command" role="status">Manual relay control unavailable</p>
-    </section>
+      <section class="instrument" id="distance-panel" hidden>
+        <h2>Ultrasonic distance</h2>
+        <output class="reading" id="distance">—</output>
+        <p id="sensor">Awaiting physical sensor</p>
+      </section>
+      <section class="instrument">
+        <h2>Status indicator</h2>
+        <output class="reading" id="relay">—</output>
+        <div class="buttons"><button disabled data-state="on">Turn on</button><button disabled data-state="off">Turn off</button></div>
+        <p id="command" role="status">Manual relay control unavailable</p>
+      </section>
     </details>
+
     <section class="card event-log">
-      <div class="section-head"><h2>Event log</h2><a href="https://iot.kh-drdc.com/?dashboardId=13" target="_blank" rel="noopener">Factory-AIoT dashboard</a></div>
-      <p id="events-empty">No events yet</p>
+      <div class="section-head">
+        <div><span class="eyebrow">SYSTEM</span><h2>EVENT LOG</h2></div>
+        <a href="https://iot.kh-drdc.com/?dashboardId=13" target="_blank" rel="noopener">Factory-AIoT dashboard</a>
+      </div>
+      <p id="events-empty" class="empty">No events yet</p>
       <ol id="events"></ol>
     </section>
   </main>

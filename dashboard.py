@@ -309,7 +309,7 @@ if __name__ == "__main__":
     bridge = Bridge()
     with ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(bridge)) as server:
         bridge.start(os.environ.pop("SKYWATCH_MQTT_PASSWORD", ""))
-        print(f"SkyWatch dashboard at http://127.0.0.1:{server.server_port}", flush=True)
+        print(f"GODEYE AI dashboard at http://127.0.0.1:{server.server_port}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

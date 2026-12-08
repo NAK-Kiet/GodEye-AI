@@ -1,4 +1,4 @@
-"""Windows process ownership for the SkyWatch launcher."""
+"""Windows process ownership for the GODEYE AI launcher."""
 from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes

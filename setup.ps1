@@ -27,7 +27,7 @@ try {
     if ((Get-FileHash -LiteralPath $model).Hash -ne $expected) {
         throw 'Existing drone model does not match the verified SHA-256'
     }
-    Write-Output 'SkyWatch Python environment and drone detection model are ready'
+    Write-Output 'GODEYE AI Python environment and drone detection model are ready'
 } finally {
     Pop-Location
 }

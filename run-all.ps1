@@ -86,7 +86,7 @@ try {
         Write-Host '[2/3] Evaluation skipped' -ForegroundColor DarkGray
     }
 
-    Write-Host "[3/3] Starting SkyWatch in $Mode mode (localhost dashboard + Factory-AIoT)" -ForegroundColor Cyan
+    Write-Host "[3/3] Starting GODEYE AI in $Mode mode (localhost dashboard + Factory-AIoT)" -ForegroundColor Cyan
     $launchArgs = @{
         Mode        = $Mode
         Port        = $Port

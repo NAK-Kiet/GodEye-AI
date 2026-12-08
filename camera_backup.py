@@ -1,6 +1,6 @@
 
 """
-SkyWatch AI - Factory-AIoT Camera Streaming
+GODEYE AI - Factory-AIoT Camera Streaming
 Python 3.12+
 Dependencies: FFmpeg and cloudflared
 
@@ -293,7 +293,7 @@ def start_video():
 def main():
 
     print("=" * 55)
-    print(" SKYWATCH AI - Factory-AIoT Camera Streaming")
+    print(" GODEYE AI - Factory-AIoT Camera Streaming")
     print("=" * 55)
 
     if not PASSWORD or PASSWORD == "YOUR_MQTT_PASSWORD":
@@ -370,7 +370,7 @@ def main():
         log("INFO", "Closing Cloudflare tunnel")
         stop_process(tunnel)
 
-        log("OK", "SkyWatch AI stopped")
+        log("OK", "GODEYE AI stopped")
 
     return 0
 
