@@ -21,18 +21,17 @@ import statistics
 import sys
 import time
 
-# Keep evaluation close to the exported model: no box dilation, no ROI crops, no TTA.
-os.environ.setdefault("SKYWATCH_BOX_GROW", "1.0")
-os.environ.setdefault("SKYWATCH_DETECTION_THRESHOLD", "0.001")
-os.environ.setdefault("SKYWATCH_DETECTION_FLOOR", "0.001")
-os.environ.setdefault("SKYWATCH_ROI_ZOOM", "0")
-os.environ.setdefault("SKYWATCH_TTA", "0")
-
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import vision  # noqa: E402
 from vision import DroneDetector, Detection, model_input_size  # noqa: E402
+
+# The model-only pass lowers the decoder floor so every candidate can be scored at
+# the requested thresholds. The live-pipeline pass restores the shipped floor.
+MODEL_FLOOR = 0.001
+LIVE_FLOOR = vision.DETECTION_FLOOR
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
@@ -113,7 +112,11 @@ def match_image(detections, ground_truth, threshold, match_iou, duplicate_iou):
         if best_index >= 0 and best_iou >= match_iou:
             matched.add(best_index)
             ious.append(best_iou)
-        elif any(iou(detection.box, truth) >= duplicate_iou for truth in ground_truth):
+        elif any(index in matched and iou(detection.box, truth) >= duplicate_iou
+                 for index, truth in enumerate(ground_truth)):
+            # Only an extra box around an already matched drone is a duplicate. A box that
+            # overlaps an unmatched truth below the match threshold is a localization miss,
+            # and counting it as a duplicate would overstate duplicate suppression.
             duplicate_boxes += 1
     return rows, matched, duplicate_boxes, ious
 
@@ -141,12 +144,14 @@ def summarize(stats, images, iou_goal=0.75):
 
 
 def evaluate_drones(detector, data, split, thresholds, match_iou, duplicate_iou,
-                    limit, stride):
+                    limit, stride, exclude_stems=None):
     image_dir = data / "images" / split
     label_dir = data / "labels" / split
     if not image_dir.is_dir():
         raise SystemExit(f"missing image folder {image_dir}")
     images = image_paths(image_dir, limit, stride)
+    if exclude_stems:
+        images = [path for path in images if path.stem not in exclude_stems]
     if not images:
         raise SystemExit(f"no images under {image_dir}")
     stats = empty_stats(thresholds)
@@ -233,6 +238,9 @@ def main() -> None:
     parser.add_argument("--conf-thresholds", default="0.10,0.25,0.50")
     parser.add_argument("--match-iou", type=float, default=0.50)
     parser.add_argument("--duplicate-iou", type=float, default=0.30)
+    parser.add_argument("--exclude-stems", type=Path, default=None,
+                        help="Text file of image stems to skip in the drone split "
+                             "(for a leakage-free test pass).")
     parser.add_argument("--negatives", nargs="*", type=Path, default=[])
     parser.add_argument("--negative-limit", type=int, default=0)
     parser.add_argument("--negative-stride", type=int, default=1)
@@ -244,6 +252,13 @@ def main() -> None:
     args = parser.parse_args()
 
     thresholds = sorted({float(value) for value in args.conf_thresholds.split(",") if value})
+    exclude_stems = set()
+    if args.exclude_stems:
+        if not args.exclude_stems.is_file():
+            raise SystemExit(f"exclude list not found: {args.exclude_stems}")
+        exclude_stems = {line.strip() for line in
+                         args.exclude_stems.read_text(encoding="utf-8").splitlines()
+                         if line.strip()}
     detector = DroneDetector(args.model, size=model_input_size(args.model), tiles=args.tiles)
     report = {
         "model": str(args.model),
@@ -254,16 +269,26 @@ def main() -> None:
         "match_iou": args.match_iou,
         "duplicate_iou": args.duplicate_iou,
         "thresholds": thresholds,
+        "excluded_test_stems": len(exclude_stems),
+        "exclude_stems": str(args.exclude_stems) if args.exclude_stems else None,
     }
     print(f"model {args.model}  input {model_input_size(args.model)}")
+    vision.DETECTION_FLOOR = MODEL_FLOOR
+    report["model_floor"] = MODEL_FLOOR
     report["drones"] = evaluate_drones(
         detector, args.data, args.split, thresholds, args.match_iou,
-        args.duplicate_iou, args.limit, max(1, args.stride))
+        args.duplicate_iou, args.limit, max(1, args.stride), exclude_stems)
     if args.negatives:
         report["negatives"] = evaluate_negatives(
             detector, args.negatives, thresholds, args.negative_limit,
             max(1, args.negative_stride))
         if args.pipeline:
+            # Run the live detector-level path with its shipped floor, fusion, NMS and
+            # confidence gate. No motion ROIs exist for a still image, so the
+            # motion-gated ROI zoom does not run in this static control pass.
+            vision.DETECTION_FLOOR = LIVE_FLOOR
+            report["pipeline_floor"] = LIVE_FLOOR
+            report["pipeline_roi"] = "motion-gated; no ROIs supplied for static controls"
             report["pipeline_negatives"] = evaluate_negatives(
                 detector, args.negatives, [max(threshold, 0.12) for threshold in thresholds],
                 args.negative_limit, max(1, args.negative_stride), pipeline=True)

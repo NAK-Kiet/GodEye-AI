@@ -1,6 +1,184 @@
 # GODEYE AI validation
 
+## Final interface and system validation — December 8, 2026
+
+This pass validates the rebranded build without changing any detection, tracking, fusion, ROI,
+confidence, stream, firmware, or credential setting. It adds a held-out leakage audit, a corrected
+offline accuracy pass, a 30-minute recognition-disabled stability run, and a repeatable headless
+interface/radar check. The detector and exported model are unchanged.
+
+### Held-out split leakage audit
+
+The 2,166 held-out positives come from a random image-level split, so adjacent frames from the same
+flight can land in both training and test. `runtime/leakage-audit.py` hashed every split image
+(MD5 plus a 64-bit 9×8 difference hash) and found the nearest train/val neighbour for each test
+image.
+
+| Nearest-neighbour dHash distance | Test images | Share of 2,166 |
+| ---: | ---: | ---: |
+| Exact MD5 | 0 | 0.0% |
+| ≤ 0 | 62 | 2.9% |
+| ≤ 2 | 183 | 8.4% |
+| ≤ 4 | 351 | 16.2% |
+| **≤ 6 (primary exclusion)** | **613** | **28.3%** |
+| ≤ 8 | 924 | 42.7% |
+| ≤ 10 | 1,305 | 60.2% |
+| ≤ 12 | 1,610 | 74.3% |
+| ≤ 16 | 2,079 | 96.0% |
+
+No test file was byte-identical to a train/val file, but 62 shared a distance-0 dHash and the median
+distance was 9 (p25 6, p75 13). At the primary threshold, 564 matches were in `train` and 49 in
+`val`; 1,553 test images remained. This is frame-level overlap, not filename overlap. Because the
+source clips are not recorded, near-duplicate exclusion cannot remove all same-flight correlation;
+the ≤ 16 row shows how saturated the source is with similar frames.
+
+### Corrected leak-free offline accuracy
+
+`training/recognition_report.py` re-ran the shipped 640 ONNX with the same letterbox, plain NMS
+(IoU 0.70), match IoU 0.50, duplicate IoU 0.30, and thresholds as the December 7 pass, excluding the
+613 stems whose dHash distance was ≤ 6 from train/val. The duplicate counter was also corrected:
+only an extra box overlapping an already matched truth counts as a duplicate, so this fix lowers the
+reported duplicate count without changing precision, recall, or false negatives.
+
+| Confidence | Precision | Recall | F1 | Mean IoU | IoU ≥ 0.75 | Duplicates/image | Images with duplicate |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.10 | 0.831 | 0.945 | 0.884 | 0.820 | 77.2% | 0.090 | 8.1% |
+| 0.25 | 0.918 | 0.932 | 0.925 | 0.822 | 77.7% | 0.023 | 2.1% |
+| 0.50 | 0.967 | 0.889 | 0.926 | 0.828 | 80.2% | 0.002 | 0.2% |
+
+Compared with the December 7 contaminated pass, leakage inflated F1 by about 0.5 points at 0.25
+(0.930 → 0.925) and 0.4 points at 0.50 (0.930 → 0.926); precision changed by ≤ 0.005 and recall by
+≤ 0.007. The previous duplicate rates were also overstated by the old counting rule. The model is
+therefore stable, but the earlier 2,166-image figures were slightly optimistic and are superseded
+for headline claims.
+
+### Leakage-free negative controls
+
+The shipped model was trained on `training/data_curated`, which includes 3,600 empty-label negatives
+sampled from COCO val2017 and diagnostic room captures. Evaluating on those same images measures
+retention, not generalization. `runtime/build-clean-negatives.py` kept only the 1,901 COCO val2017
+images that the model never trained on (the other 3,099 of 5,000 were used as training negatives)
+and 315 confuser scenes/crops whose source COCO image was unused (airplane 86, bird 99, frisbee 36,
+kite 94; 522 confuser files were skipped because their source was used). The 414 saved hard
+negatives are model-mined false positives and are reported separately.
+
+Model-only (plain NMS), percentage of images with at least one box:
+
+| Confidence | All clean (2,216) | COCO (1,901) | Airplane (86) | Bird (99) | Frisbee (36) | Kite (94) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.10 | 6.7% | 3.5% | 27.9% | 17.2% | 19.4% | 37.2% |
+| 0.25 | 3.8% | 1.7% | 23.3% | 12.1% | 13.9% | 14.9% |
+| 0.50 | 2.2% | 1.0% | 17.4% | 7.1% | 2.8% | 7.5% |
+
+Live pipeline (fusion + NMS + shipped gate): 6.1% of all clean controls at 0.12, 3.8% at 0.25, and
+2.2% at 0.50; the 0.12 COCO rate was 3.1%, airplane 25.6%, bird 17.2%, frisbee 16.7%, kite 33.0%.
+
+Hard negatives, 414 images (selection-biased, not a random control): 37.0% at 0.10, 26.3% at 0.25,
+13.8% at 0.50, and 35.0% through the pipeline at 0.12. These must not be pooled with the clean
+controls.
+
+The clean COCO rate (1.7% at 0.25) is the best generalization estimate. The 86–99-image confuser
+subsets remain high and are small, so their per-class percentages have wide uncertainty. Airplanes,
+kites, and small thrown objects are still the main false-box sources; 100% accuracy is not claimed.
+
+### 30-minute recognition-disabled stability run
+
+Command: `start.ps1 -Mode Local -NoRecognize -RunSeconds 1800` with
+`runtime/final-monitor.py --seconds 1830`. The launcher ran 1,810.44 s wall-clock (the extra time is
+monitor shutdown), sampling every 5 s (362 samples); the dashboard was ready at 10.0 s.
+`recognition_enabled` stayed `false`, `camera_id` `CAM-01`, resolution `1280x720` throughout.
+
+| Metric | Result |
+| --- | --- |
+| Mean / minimum FPS | 23.947 / 22.68 |
+| Maximum FPS / 5th percentile | 24.5 / 23.5 |
+| Samples below 23.5 FPS | 5 of 362 |
+| Capture FPS (counter delta) | 23.994 |
+| Mean / p95 / max CPU | 0.217 / 0.344 / 0.434 cores (0.68% of 32 logical) |
+| Mean / peak RSS | 297.2 / 307.7 MB |
+| Steady RSS drift (30 s → end) | 284.9 → 299.7 MB (+14.8 MB) |
+| Dropped input frames | +2 (one at ~1,380 s, one at ~1,445 s) |
+| Retries / RTSP reconnects / encoder queue drops | 0 / 0 / 0 |
+| Dashboard failures | 1 at elapsed 0 s (pre-bind `URLError`); 0 in 359 samples from 15 s onward |
+| Dashboard latency mean / p95 / max | 26.6 / 31.0 / 2,080.6 ms (max is startup only) |
+| Uptime decreases / capture counter resets | 0 / 0 |
+| Process restarts | 0 |
+
+The dashboard reported `idle` on four isolated samples (475, 630, 730, 845 s) and on the initial
+pre-ready sample. `vision.json` is replaced atomically, but the dashboard can still read it between
+replace operations; the next sample returned `local recognition` with a continuous capture counter.
+This is an observability race, not a capture or detector restart. Shutdown released port 8765 and
+left no launcher, recognition, or monitor process. The zero-byte `runtime/launcher.lock` and
+`runtime/webcam.lock` files are persistent sentinels rather than held locks; both byte locks were
+re-acquired and released after shutdown, and a following launch started normally.
+
+This run measures the recognition-disabled webcam/HUD path. It does not measure detection accuracy
+or the enabled inference loop.
+
+### Interface, HUD, and simulated radar
+
+`runtime/ui-check.mjs` drove headless Chrome at 1440, 980, 900, and 430 px against a live
+recognition-disabled dashboard:
+
+- No horizontal overflow and no clipped header/camera fields at any width; the brand and status
+  strip did not overlap.
+- The status strip read `CAM-01`, `ONLINE`, `24.x FPS`, `1280x720`, `LOCAL MODE`, and `STANDBY`
+  (recognition disabled). The palette tokens matched the shipped CSS.
+- The local preview was visible, complete, and 1280×720 at every width.
+- Two `SIMULATION` badges were present. The replay badge read
+  `DRONE #01 | LOCKED | SIMULATION` in green (`rgb(34,197,94)`), and the strip `SIMULATION` badge was
+  amber (`rgb(245,158,11)`), so the illustrative lock is explicitly separated from live recognition.
+- The dashboard radar produced three distinct frames (16,331 lit pixels); the standalone
+  `/radar` page showed `SIMULATED RADAR` / `SIMULATION`, animated, held still when paused, and
+  redrew on a range change without overflow.
+- The web type scale stayed consistent at every width: the title was Inter 700 at 36 px (25.6 px at
+  the narrow breakpoint), the subtitle and telemetry used the monospaced stack at 11.84 / 13.44 /
+  9.92 px, and no field was clipped.
+- The bench view showed MQTT/ESP32 `OFFLINE`, relay `—`, and disabled relay buttons in Local mode.
+- No console errors or `Runtime.exceptionThrown` events were captured.
+
+`runtime/hud-render-check.py` rendered the production `vision.annotate` at 1280×720 in three frames
+covering four HUD states: `STANDBY`, `STARTING`, and `ACTIVE` with simultaneous `LOCKED` and
+`VERIFYING` boxes. `FONT_HERSHEY_DUPLEX` is unchanged; the sampled label borders were green
+`(34,197,94)` for `LOCKED` and amber `(245,158,11)` for `VERIFYING`. The frames are synthetic, not
+camera captures, and are saved under `runtime/hud-render/` for visual inspection.
+
+### Regression and static checks
+
+- `.\.venv\Scripts\python.exe -m unittest test_skywatch -v`: **35/35 passed** in 2.765 s.
+- `node --check web\app.js`, `web\radar.js`, and `runtime\ui-check.mjs`: passed.
+- `python -m py_compile` on the runtime, dashboard, vision, launcher, and report modules: passed.
+- PowerShell may print a cosmetic `NativeCommandError` wrapper around unittest's stderr output;
+  the process exit code was 0.
+
+### Unverified and limits
+
+- Factory-AIoT signed-in playback was not exercised: no `SKYWATCH_RTSP_PASSWORD`,
+  `SKYWATCH_MQTT_PASSWORD`, or `.env` is present. Local and composed-stream behavior only.
+- No physical drone was flown in this pass. Live `LOCKED`/`VERIFYING` behavior on a real target,
+  face/hair false positives, multi-box merging, and count accuracy remain dependent on the camera
+  scene and were not re-measured here.
+- The 30-minute run used `-NoRecognize`; recognition-enabled 30-minute stability is still unmeasured.
+- Screenshots require human visual review; the automated pass checks geometry, labels, colors, and
+  animation, not aesthetic quality. Fresh captures are in `runtime/ui-check/`.
+- The leakage exclusion is image-level and cannot fully remove same-flight clip correlation.
+- Hard negatives are selection-biased and are not a generalization estimate.
+- 100% accuracy is not achievable with this model and is not claimed.
+
+### Reproduction artifacts
+
+This pass used local validation scripts under the Git-ignored `runtime/` folder:
+`leakage-audit.py`, `build-clean-negatives.py`, `analyze-stability.py`, `final-monitor.py`,
+`ui-check.mjs`, and `hud-render-check.py`. Evidence is retained under `runtime/leakage/`,
+`runtime/clean-negatives/`, `runtime/final-30min-summary.json`,
+`runtime/final-30min-analysis.json`, `runtime/ui-check/`, `runtime/hud-render/`, and
+`training/runs/recognition-report-640-clean.json` plus `training/runs/hard-negatives-640.json`.
+
 ## Offline recognition accuracy and interface regression — December 7, 2026
+
+> **Accuracy note:** the negative controls in this section were later found to include images the
+> shipped model trained on. Use the December 8 leakage-audited pass above for headline accuracy and
+> false-positive claims. The detection, tracking, and interface results remain valid.
 
 This round rebranded the presentation layer to GODEYE AI and measured the existing detector
 offline. No detection, tracking, fusion, ROI, or publishing algorithm was changed, and the model
@@ -19,10 +197,12 @@ was not retrained.
   duplicate. These per-box figures use IoU-0.50 greedy matching and are not directly interchangeable
   with the Ultralytics mAP protocol; the small difference from the published P 0.949 / R 0.921 is
   expected.
-- **Negative controls.** 6,251 non-drone images with no labels: 837 confusion-class images
-  (airplane 217, bird 265, frisbee 143, kite 212), 5,000 COCO 2017 val images, and 414 saved hard
-  negatives from earlier room/diagnostic captures. Some COCO images were also used as training
-  negatives, so those rows measure retention rather than fresh generalization.
+- **Negative controls (superseded).** 6,251 non-drone images with no labels: 837 confusion-class
+  images (airplane 217, bird 265, frisbee 143, kite 212), 5,000 COCO 2017 val images, and 414 saved
+  hard negatives from earlier room/diagnostic captures. Some COCO images and confuser crops were
+  also used as training negatives, and the hard negatives were model-mined, so these rows measure
+  retention and selection bias rather than fresh generalization. The December 8 pass below reports
+  leakage-free controls instead.
 - **Live-pipeline pass.** The same negatives also ran through `DroneDetector.detect` (box fusion,
   static/motion gates, shipped 0.12 default) to show the cost of the live heuristics separately.
 

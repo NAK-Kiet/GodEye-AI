@@ -234,18 +234,26 @@ Metrics are written to `training/runs/<model>-<split>.json`.
 
 `recognition_report.py` measures the exported ONNX file with the same letterbox pass as the live
 code, then plain NMS. It reports precision, recall, duplicate boxes, mean/median IoU, and
-negative-control false fires, including the live pipeline's box fusion at the shipped gate:
+negative-control false fires, including the live pipeline's box fusion at the shipped gate.
+
+The held-out split is an image-level random split, so it contains near-duplicate frames from the
+training footage. Audit it first and hold out the overlapping stems, otherwise precision and recall
+are mildly optimistic. The December 8 audit (`runtime/leakage-audit.py`) found 613 of 2,166 test
+images at 64-bit dHash distance ≤ 6 from train/val and excluded them. Negative controls must also
+come from images the model never trained on; model-mined hard negatives are selection-biased and
+should be reported separately.
 
 ```powershell
 .\.venv\Scripts\python.exe training\recognition_report.py `
     --model models\drone-yolo11n-finetuned-640.onnx `
-    --negatives training\confusers training\negatives\val2017 training\hard_negatives `
-    --pipeline --out training\runs\recognition-report-640.json
+    --exclude-stems runtime\leakage\exclude-test-stems.txt `
+    --negatives runtime\clean-negatives `
+    --pipeline --out training\runs\recognition-report-640-clean.json
 ```
 
-Use `--limit` / `--negative-limit` and `--stride` for a quick subset. With `--pipeline` the same
-negatives are also scored through `DroneDetector.detect`, so the difference shows the cost of the
-live fusion/ROI heuristics.
+`--exclude-stems` takes one image stem per line. Use `--limit` / `--negative-limit` and `--stride`
+for a quick subset. With `--pipeline` the same negatives are also scored through
+`DroneDetector.detect`, so the difference shows the cost of the live fusion/ROI heuristics.
 
 ## Train and export
 
