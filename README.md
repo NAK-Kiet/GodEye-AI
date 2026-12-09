@@ -46,6 +46,96 @@ The desktop layout places the camera and recognition events side by side. Narrow
 
 The screenshots are marked **SIMULATION PREVIEW** and include synthetic examples. The dashboard captures also show prerecorded Ingenuity footage. [HUD states](docs/screenshots/hud-render-check.png)
 
+## AI detection
+
+GODEYE AI runs a drone-only detection and tracking pipeline on the local webcam. It is research software: live accuracy, latency, and sustained throughput remain experimental, and a recognition event is not a certified identification.
+
+### Pipeline
+
+1. **Capture** — FFmpeg DirectShow delivers 1280×720 frames at the configured rate.
+2. **Motion gate** — a small background-subtraction pass proposes candidate regions and compensates for whole-camera pan. Motion alone never creates a confirmed lock.
+3. **ONNX detector** — a YOLO11 drone detector scores the frame. A motion-gated ROI zoom pass can re-run the model on magnified crops to recover distant drones.
+4. **Temporal verification** — repeated model hits across frames, track warm-up, and static-candidate rules suppress one-frame false positives.
+5. **Tracking and lock** — optical flow and box association keep each track alive. A track becomes `LOCKED` only after confirmation; unconfirmed tracks stay `VERIFYING`, and motion-only tracks are labeled `MOTION`.
+6. **Telemetry** — the runtime writes `runtime/vision.json`, `runtime/preview.jpg`, and lock snapshots/clips to `runtime/detections/`. The dashboard polls this state for the live HUD, status fields, and recognition-event history.
+
+Optional ROI zoom, whole-camera motion compensation, and the motion detector are enabled by default. Estimated range and bearing are derived from box size and horizontal field of view, so they are approximate and labeled unverified in the dashboard.
+
+### Run live detection
+
+Recognition is enabled by default. Start the local dashboard with the detector, then open `http://127.0.0.1:8765/`.
+
+```powershell
+# Default model selection: fine-tuned export when present, otherwise the 480 baseline
+.\start.ps1 -Mode Local
+
+# Explicit model
+.\start.ps1 -Mode Local -Model models/drone-yolo11n-finetuned-640.onnx
+
+# Bounded 30-second run and no browser window
+.\start.ps1 -Mode Local -Model models/drone-yolo11n-finetuned-640.onnx -RunSeconds 30 -NoBrowser
+```
+
+Use `-NoRecognize` for a streaming-only session, or use `recognize.py --webcam-only` below for a detector-free HUD. Use Ctrl+C to stop the launcher before starting another camera service.
+
+### Benchmark the detector
+
+`recognize.py --benchmark` runs the detector on a local image or video and writes `runtime/inference-benchmark.json` with median/p95 inference time, inference FPS, and detection counts. Detection counts depend on whether the source contains the target class; use a drone clip if you need non-zero counts. On the validation workstation, 60 frames of the bundled Ingenuity clip measured 17.6 ms median and 18.7 ms p95 full-frame inference, about 56 inference FPS. That figure measures detector speed, not recognition accuracy.
+
+```powershell
+.\.venv\Scripts\python.exe -B recognize.py `
+  --model models/drone-yolo11n-finetuned-640.onnx `
+  --benchmark web/media/ingenuity.mp4 `
+  --frames 60
+```
+
+### Run recognition without the dashboard
+
+```powershell
+# Webcam recognition for 30 seconds
+.\.venv\Scripts\python.exe -B recognize.py --model models/drone-yolo11n-finetuned-640.onnx --seconds 30
+
+# Live HUD only, detector disabled
+.\.venv\Scripts\python.exe -B recognize.py --webcam-only --seconds 15
+```
+
+### Detection controls
+
+The pipeline reads optional environment variables. Defaults are tuned for the research webcam setup; change one at a time and re-run the regression suite.
+
+| Variable | Default | Effect |
+| --- | ---: | --- |
+| `SKYWATCH_DETECTION_THRESHOLD` | `0.12` | Full-frame detector confidence threshold |
+| `SKYWATCH_START_CONFIDENCE` | `0.18` | Confidence needed to start a track |
+| `SKYWATCH_STATIC_CONFIDENCE` | `0.60` | Confidence needed for a static candidate |
+| `SKYWATCH_LOCK_CONFIDENCE` | `0.20` | Confidence needed to keep or reacquire a lock |
+| `SKYWATCH_CONFIRM_HITS` | `2` | Model hits required before confirmation |
+| `SKYWATCH_ROI_ZOOM` | `1` | Set `0` to disable motion-gated ROI zoom |
+| `SKYWATCH_MOTION_DETECTOR` | `1` | Set `0` to disable the motion gate |
+| `SKYWATCH_CAMERA_MOTION` | `1` | Set `0` to disable camera-pan compensation |
+| `SKYWATCH_ROI_CONFIDENCE` | `0.25` | Confidence needed on a magnified ROI crop |
+
+```powershell
+$env:SKYWATCH_DETECTION_THRESHOLD = '0.15'
+.\start.ps1 -Mode Local -Model models/drone-yolo11n-finetuned-640.onnx
+Remove-Item Env:SKYWATCH_DETECTION_THRESHOLD
+```
+
+### Test the detection stack
+
+```powershell
+# All offline regressions, including vision, tracker, telemetry, and dashboard tests
+.\.venv\Scripts\python.exe -B -m unittest discover
+
+# Vision and tracker regressions only
+.\.venv\Scripts\python.exe -B -m unittest test_skywatch.VisionTests -v
+
+# HUD state renders (standby, starting, active; writes runtime/hud-render)
+.\.venv\Scripts\python.exe runtime\hud-render-check.py
+```
+
+The offline recognition evaluation and its limitations are in [Measured results](#measured-results) and [VALIDATION.md](VALIDATION.md#corrected-leak-free-offline-accuracy).
+
 ## Architecture
 
 ```mermaid
