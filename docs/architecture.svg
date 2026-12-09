@@ -1,0 +1,187 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800" role="img" aria-labelledby="title desc">
+  <title id="title">GODEYE AI system architecture</title>
+  <desc id="desc">Three independent lanes: ordinary webcam streaming, offline computer vision research, and independent simulation. Webcam and simulated radar publish through separate tunnels to Factory-AIoT. The loopback dashboard is local.</desc>
+
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#4b7fb0"/>
+    </marker>
+    <marker id="arrowSim" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#5f8fc0"/>
+    </marker>
+    <style>
+      .bg { fill: #0a1220; }
+      .lane { fill: #0d1727; stroke: #1b3350; stroke-width: 1; }
+      .col { fill: #0b1524; stroke: #1b3350; stroke-width: 1; }
+      .box { fill: #12233a; stroke: #24476b; stroke-width: 1; }
+      .boxdash { fill: #101d2f; stroke: #2a4a6d; stroke-width: 1; stroke-dasharray: 4 3; }
+      .t { fill: #dbe7f5; font-family: 'Segoe UI', Inter, Helvetica, Arial, sans-serif; }
+      .d { fill: #8ba3bd; font-family: 'Segoe UI', Inter, Helvetica, Arial, sans-serif; }
+      .m { fill: #8ba3bd; font-family: Consolas, 'JetBrains Mono', 'Courier New', monospace; }
+      .laneTitle { fill: #38bdf8; font-family: 'Segoe UI', Inter, Helvetica, Arial, sans-serif; font-weight: 700; letter-spacing: 1.2px; }
+      .laneSub { fill: #6b7f99; font-family: 'Segoe UI', Inter, Helvetica, Arial, sans-serif; }
+      .amber { fill: #f59e0b; font-family: 'Segoe UI', Inter, Helvetica, Arial, sans-serif; font-weight: 700; letter-spacing: 1px; }
+      .flow { stroke: #4b7fb0; stroke-width: 1.6; fill: none; }
+      .flowSim { stroke: #5f8fc0; stroke-width: 1.4; fill: none; stroke-dasharray: 5 4; }
+      .divider { stroke: #1b3350; stroke-width: 1; }
+    </style>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="1280" height="800" rx="16"/>
+  <rect x="0.5" y="0.5" width="1279" height="799" rx="16" fill="none" stroke="#23405f" stroke-width="1"/>
+
+  <!-- Header -->
+  <rect x="40" y="34" width="6" height="40" rx="3" fill="#38bdf8"/>
+  <text class="t" x="60" y="56" font-size="24" font-weight="700" letter-spacing="1.5">GODEYE AI</text>
+  <text x="60" y="76" fill="#38bdf8" font-family="'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="13">System architecture</text>
+  <text class="d" x="1240" y="52" text-anchor="end" font-size="12.5">Ordinary webcam streaming &#183; Offline vision research &#183; Independent simulation</text>
+  <text class="d" x="1240" y="74" text-anchor="end" font-size="12.5">Recognition output is experimental; simulation is always labeled.</text>
+  <line class="divider" x1="32" y1="96" x2="1248" y2="96"/>
+
+  <!-- Lane A: ordinary webcam streaming -->
+  <rect class="lane" x="32" y="112" width="976" height="176" rx="12"/>
+  <text class="laneTitle" x="52" y="142" font-size="11.5">ORDINARY WEBCAM STREAMING</text>
+  <text class="laneSub" x="52" y="160" font-size="10.5">Live capture and remote delivery path</text>
+
+  <rect class="box" x="82" y="170" width="158" height="100" rx="10"/>
+  <text class="t" x="98" y="196" font-size="12.5" font-weight="600">Integrated webcam</text>
+  <text class="d" x="98" y="218" font-size="10.5">1280&#215;720 capture</text>
+  <text class="d" x="98" y="236" font-size="10.5">24 FPS target</text>
+
+  <rect class="box" x="270" y="170" width="158" height="100" rx="10"/>
+  <text class="t" x="286" y="196" font-size="12.5" font-weight="600">FFmpeg capture</text>
+  <text class="d" x="286" y="218" font-size="10.5">DirectShow input</text>
+  <text class="d" x="286" y="236" font-size="10.5">Windows runtime</text>
+
+  <rect class="box" x="458" y="170" width="158" height="100" rx="10"/>
+  <text class="t" x="474" y="196" font-size="12.5" font-weight="600">GODEYE AI HUD</text>
+  <text class="d" x="474" y="218" font-size="10.5">Telemetry + overlay</text>
+  <text class="d" x="474" y="236" font-size="10.5">Local preview</text>
+
+  <rect class="box" x="646" y="170" width="158" height="100" rx="10"/>
+  <text class="t" x="662" y="196" font-size="12.5" font-weight="600">H.264 encoder</text>
+  <text class="d" x="662" y="218" font-size="10.5">Webcam stream</text>
+  <text class="d" x="662" y="236" font-size="10.5">Real-time output</text>
+
+  <rect class="box" x="834" y="170" width="158" height="100" rx="10"/>
+  <text class="t" x="850" y="196" font-size="12.5" font-weight="600">Tunnel</text>
+  <text class="m" x="850" y="218" font-size="10.5">:18554</text>
+  <text class="d" x="850" y="236" font-size="10.5">cloudflared</text>
+
+  <line class="flow" x1="242" y1="220" x2="264" y2="220" marker-end="url(#arrow)"/>
+  <line class="flow" x1="430" y1="220" x2="452" y2="220" marker-end="url(#arrow)"/>
+  <line class="flow" x1="618" y1="220" x2="640" y2="220" marker-end="url(#arrow)"/>
+  <line class="flow" x1="806" y1="220" x2="828" y2="220" marker-end="url(#arrow)"/>
+
+  <!-- Lane B: offline research -->
+  <rect class="lane" x="32" y="304" width="976" height="144" rx="12"/>
+  <text class="laneTitle" x="52" y="332" font-size="11.5">OFFLINE COMPUTER VISION RESEARCH</text>
+  <text class="laneSub" x="52" y="350" font-size="10.5">Recorded data only; no camera or publisher required</text>
+
+  <rect class="boxdash" x="52" y="360" width="190" height="76" rx="10"/>
+  <text class="t" x="68" y="384" font-size="11.5" font-weight="600">Evaluation split</text>
+  <text class="d" x="68" y="404" font-size="10">Leakage-filtered test set</text>
+  <text class="d" x="68" y="420" font-size="10">613 near-duplicates removed</text>
+
+  <rect class="box" x="270" y="360" width="158" height="76" rx="10"/>
+  <text class="t" x="286" y="384" font-size="12" font-weight="600">Labeled images</text>
+  <text class="d" x="286" y="405" font-size="10.5">Positive drone frames</text>
+  <text class="d" x="286" y="421" font-size="10.5">+ negative controls</text>
+
+  <rect class="box" x="458" y="360" width="158" height="76" rx="10"/>
+  <text class="t" x="474" y="384" font-size="12" font-weight="600">ONNX evaluation</text>
+  <text class="d" x="474" y="405" font-size="10.5">Exported detector</text>
+  <text class="d" x="474" y="421" font-size="10.5">Model-only pass</text>
+
+  <rect class="box" x="646" y="360" width="158" height="76" rx="10"/>
+  <text class="t" x="662" y="384" font-size="12" font-weight="600">Metrics report</text>
+  <text class="d" x="662" y="405" font-size="10.5">Precision &#183; recall &#183; IoU</text>
+  <text class="d" x="662" y="421" font-size="10.5">Duplicates + failures</text>
+
+  <rect class="box" x="834" y="360" width="158" height="76" rx="10"/>
+  <text class="t" x="850" y="384" font-size="12" font-weight="600">CLIP classifier</text>
+  <text class="d" x="850" y="405" font-size="10.5">Local photo review</text>
+  <text class="d" x="850" y="421" font-size="10.5">Separate offline tool</text>
+
+  <line class="flow" x1="430" y1="398" x2="452" y2="398" marker-end="url(#arrow)"/>
+  <line class="flow" x1="618" y1="398" x2="640" y2="398" marker-end="url(#arrow)"/>
+
+  <!-- Lane C: independent simulation -->
+  <rect class="lane" x="32" y="464" width="976" height="148" rx="12"/>
+  <text class="laneTitle" x="52" y="492" font-size="11.5">INDEPENDENT SIMULATION</text>
+  <text class="laneSub" x="52" y="510" font-size="10.5">Illustrative radar; not linked to live recognition or targeting</text>
+
+  <rect class="boxdash" x="52" y="520" width="380" height="76" rx="10"/>
+  <text class="t" x="68" y="544" font-size="11.5" font-weight="600">Simulation-only outputs</text>
+  <text class="d" x="68" y="564" font-size="10.5">Radar sweep and markers are generated, not detected.</text>
+  <text class="d" x="68" y="580" font-size="10.5">Rendered and displayed with SIMULATION PREVIEW labels.</text>
+
+  <rect class="box" x="458" y="520" width="158" height="76" rx="10"/>
+  <text class="t" x="474" y="544" font-size="12" font-weight="600">Radar sweep</text>
+  <text class="d" x="474" y="565" font-size="10.5">Canvas simulation</text>
+  <text class="d" x="474" y="581" font-size="10.5">Pause + range controls</text>
+
+  <rect class="box" x="646" y="520" width="158" height="76" rx="10"/>
+  <text class="t" x="662" y="544" font-size="12" font-weight="600">Radar H.264</text>
+  <text class="d" x="662" y="565" font-size="10.5">Synthetic encoder</text>
+  <text class="d" x="662" y="581" font-size="10.5">Generated frames</text>
+
+  <rect class="box" x="834" y="520" width="158" height="76" rx="10"/>
+  <text class="t" x="850" y="544" font-size="12" font-weight="600">Tunnel</text>
+  <text class="m" x="850" y="565" font-size="10.5">:18555</text>
+  <text class="d" x="850" y="581" font-size="10.5">cloudflared</text>
+
+  <line class="flow" x1="618" y1="558" x2="640" y2="558" marker-end="url(#arrow)"/>
+  <line class="flow" x1="806" y1="558" x2="828" y2="558" marker-end="url(#arrow)"/>
+
+  <!-- Right column: remote delivery -->
+  <rect class="col" x="1040" y="112" width="208" height="500" rx="14"/>
+  <text class="amber" x="1144" y="142" text-anchor="middle" font-size="11.5">FACTORY-AIOT</text>
+  <text class="d" x="1144" y="160" text-anchor="middle" font-size="10">Remote delivery</text>
+
+  <rect class="box" x="1056" y="178" width="176" height="150" rx="10"/>
+  <text class="t" x="1072" y="206" font-size="12.5" font-weight="600">RTSP ingest</text>
+  <text class="d" x="1072" y="232" font-size="10.5">Webcam feed</text>
+  <text class="m" x="1072" y="249" font-size="10">:18554</text>
+  <text class="d" x="1072" y="272" font-size="10.5">Radar feed</text>
+  <text class="m" x="1072" y="289" font-size="10">:18555</text>
+  <text class="d" x="1072" y="312" font-size="10">Separate stream paths</text>
+
+  <rect class="box" x="1056" y="356" width="176" height="120" rx="10"/>
+  <text class="t" x="1072" y="384" font-size="12.5" font-weight="600">WebRTC playback</text>
+  <text class="d" x="1072" y="408" font-size="10.5">Two separate widgets</text>
+  <text class="d" x="1072" y="426" font-size="10.5">Browser-side decode</text>
+  <text class="d" x="1072" y="444" font-size="10.5">Playback &#8800; publish status</text>
+
+  <rect class="boxdash" x="1056" y="500" width="176" height="100" rx="10"/>
+  <text class="t" x="1072" y="524" font-size="11.5" font-weight="600">Health signals</text>
+  <text class="d" x="1072" y="546" font-size="10">Publisher process</text>
+  <text class="d" x="1072" y="562" font-size="10">Encoder progress</text>
+  <text class="d" x="1072" y="578" font-size="10">RTSP auth + tunnel</text>
+
+  <line class="flow" x1="1144" y1="328" x2="1144" y2="350" marker-end="url(#arrow)"/>
+
+  <!-- External connectors -->
+  <line class="flow" x1="992" y1="220" x2="1050" y2="220" marker-end="url(#arrow)"/>
+  <path class="flowSim" d="M992 558 H1024 V300 H1050" marker-end="url(#arrowSim)"/>
+
+  <!-- Bottom strip: provenance -->
+  <rect class="col" x="32" y="628" width="1216" height="116" rx="12"/>
+  <text class="laneTitle" x="52" y="656" font-size="11">PROVENANCE AND LABELING</text>
+
+  <text class="t" x="52" y="682" font-size="11.5" font-weight="600">Simulation</text>
+  <text class="d" x="52" y="702" font-size="10.5">Radar and HUD renders carry a SIMULATION PREVIEW mark.</text>
+  <text class="d" x="52" y="720" font-size="10.5">Simulated tracks are never presented as detected objects.</text>
+
+  <text class="t" x="452" y="682" font-size="11.5" font-weight="600">Recognition</text>
+  <text class="d" x="452" y="702" font-size="10.5">Events are experimental estimates, not certified IDs.</text>
+  <text class="d" x="452" y="720" font-size="10.5">Range and bearing are derived and marked unverified.</text>
+
+  <text class="t" x="852" y="682" font-size="11.5" font-weight="600">Secrets</text>
+  <text class="d" x="852" y="702" font-size="10.5">Credentials are read from the environment at runtime.</text>
+  <text class="d" x="852" y="720" font-size="10.5">They are never embedded in source or diagrams.</text>
+
+  <text class="d" x="52" y="774" font-size="10">GODEYE AI &#183; Architecture overview &#183; December 2026</text>
+  <text class="d" x="1228" y="774" text-anchor="end" font-size="10">docs/architecture.svg</text>
+</svg>

@@ -138,34 +138,9 @@ The offline recognition evaluation and its limitations are in [Measured results]
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    subgraph Webcam["Ordinary webcam streaming"]
-        CAM["Integrated webcam"] --> CAP["FFmpeg DirectShow capture"]
-        CAP --> HUD["GODEYE AI HUD"]
-        HUD --> WE["Webcam H.264 encoder"]
-        WE --> WT["Webcam tunnel · 18554"]
-    end
+[![GODEYE AI system architecture](docs/architecture.svg)](docs/architecture.svg)
 
-    subgraph Research["Offline computer vision research"]
-        DATA["Labeled images and controls"] --> EVAL["ONNX detector evaluation"]
-        EVAL --> REPORT["Metrics and dataset audit"]
-        PHOTO["Local photos"] --> CLIP["CLIP photo classification"]
-    end
-
-    subgraph Simulation["Independent simulation"]
-        SIM["Generated radar sweep"] --> SE["Radar H.264 encoder"]
-        SE --> ST["Radar tunnel · 18555"]
-        MP4["Prerecorded Ingenuity MP4"]
-    end
-
-    HUD --> DASH["Loopback dashboard"]
-    SIM --> DASH
-    MP4 --> DASH
-    WT --> RTSP["Factory-AIoT RTSP ingest"]
-    ST --> RTSP
-    RTSP --> WHEP["Separate WebRTC playback widgets"]
-```
+Static SVG diagram covering ordinary webcam streaming, offline computer vision research, and independent simulation. It is self-contained so GitHub renders it in both light and dark themes, and a [PNG fallback](docs/architecture.png) is included. The previous Mermaid block was replaced because GitHub returned **Unable to render rich display** even though the same block parsed locally. The static asset removes the dependency on GitHub's Mermaid renderer version; the exact parser incompatibility was not confirmed.
 
 Optional live recognition adds inference and track labels to the webcam pipeline. The ordinary streaming measurements below used the HUD with inference disabled. The optional ESP32 bench integration sends sensor readings over MQTT/WSS and stays independent of both video publishers.
 
@@ -213,11 +188,11 @@ Factory-AIoT authentication recovered after both publishers previously received 
 
 | Evaluation | Result |
 | --- | --- |
-| 640 ONNX model on 1,553 filtered held-out drone images at confidence 0.25 | Precision **0.918**, recall **0.932**, F1 **0.925**, mean IoU **0.822** |
+| 640 ONNX model on 1,553 filtered held-out drone images at confidence 0.25 | Precision **0.918**, recall **0.932**, F1 **0.925**, mean IoU **0.822**, **0.023** duplicate boxes/image |
 | 2,216 non-drone controls, model only at confidence 0.25 | **3.8%** of images produced a detection |
 | Same non-drone controls, offline exercise of the fusion and ROI pipeline at confidence 0.12 | **6.1%** of images produced a detection |
 
-The positive set used an image-level split. A perceptual-hash audit excluded 613 of the original 2,166 images because they had near-duplicates in training or validation. Flight-level independence and performance on unseen environments remain unestablished. Negative-control rates describe images in the evaluation set. [Evaluation protocol and limitations](VALIDATION.md#corrected-leak-free-offline-accuracy)
+A December 9, 2026 rerun on the same leakage-filtered split and the 2,216 clean controls reproduced these figures (precision 0.918, recall 0.932, F1 0.925; 3.79% at 0.25 and 6.09% at 0.12). The positive set used an image-level split. A perceptual-hash audit excluded 613 of the original 2,166 images because they had near-duplicates in training or validation. Flight-level independence and performance on unseen environments remain unestablished. Negative-control rates describe images in the evaluation set; 1.7% is the clean COCO subset and airplane, bird, frisbee, and kite confusers remain higher. [Evaluation protocol and limitations](VALIDATION.md#corrected-leak-free-offline-accuracy)
 
 ### Validation status
 
@@ -270,6 +245,7 @@ SkyWatch-AI/
 ├── radar_stream.py                 Independent simulated radar publisher
 ├── training/                      Dataset, evaluation, and export tooling
 ├── firmware/                      ESP32 firmware and bench documentation
+├── docs/architecture.svg          Static system diagram, PNG fallback beside it
 ├── docs/screenshots/              Watermarked interface captures
 ├── docs/reports/                  Dated engineering reports
 ├── models/ / runtime/             Local model artifacts and run evidence
