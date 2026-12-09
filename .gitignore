@@ -1,10 +1,9 @@
+﻿# Keep local machine/build junk and secret material out of git.
 /.venv/
 /.firmware-tools/
-/runtime/
-/models/*.onnx
-/models/clip-photo/
 __pycache__/
 *.pyc
+.pytest_cache/
 .env*
 /firmware/build/
 /firmware/managed_components/
@@ -13,7 +12,7 @@ __pycache__/
 *credentials*.csv
 *credentials*.bin
 
-# Private backups and diagnostic reports
+# Local logs/backups/keys
 *.log
 *.pem
 *.key
@@ -21,19 +20,17 @@ __pycache__/
 *.p12
 *.bak
 !.env.example
-
-# Local models and third-party media
-/models/
-/web/media/ingenuity.mp4
-
-# Additional security exclusions
 /secrets/
 *.csv
 *.bin
 Thumbs.db
 .DS_Store
 
-# Training datasets, runs, and local weights
+# Large generated/runtime/release artifacts (too large or regenerable)
+/runtime/
+/dist/
+
+# Large local datasets/downloads/derived image corpora (too large for normal git push)
 /training/data/
 /training/data_download/
 /training/data_meta/
@@ -45,11 +42,4 @@ Thumbs.db
 /training/data_subset/
 /training/negatives/
 /training/confusers/
-/training/dataset_report.json
 /training/clips/
-/training/runs/
-/training/logs/
-/training/models/
-/runs/
-*.pt
-/dist/
