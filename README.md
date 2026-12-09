@@ -139,9 +139,34 @@ The offline recognition evaluation and its limitations are in [Measured results]
 
 ## Architecture
 
-[![GODEYE AI system architecture](docs/architecture.svg)](docs/architecture.svg)
+```mermaid
+graph TD
+    subgraph Ordinary webcam streaming
+        CAM["Integrated webcam"] --> CAP["FFmpeg DirectShow capture"]
+        CAP --> HUD["GODEYE AI HUD"]
+        HUD --> WE["Webcam H.264 encoder"]
+        WE --> WT["Webcam tunnel · 18554"]
+    end
 
-Static SVG diagram covering ordinary webcam streaming, offline computer vision research, and independent simulation. It is self-contained so GitHub renders it in both light and dark themes, and a [PNG fallback](docs/architecture.png) is included. The previous Mermaid block was replaced because GitHub returned **Unable to render rich display** even though the same block parsed locally. The static asset removes the dependency on GitHub's Mermaid renderer version; the exact parser incompatibility was not confirmed.
+    subgraph Offline computer vision research
+        DATA["Labeled images and controls"] --> EVAL["ONNX detector evaluation"]
+        EVAL --> REPORT["Metrics and dataset audit"]
+        PHOTO["Local photos"] --> CLIP["CLIP photo classification"]
+    end
+
+    subgraph Independent simulation
+        SIM["Generated radar sweep"] --> SE["Radar H.264 encoder"]
+        SE --> ST["Radar tunnel · 18555"]
+        MP4["Prerecorded Ingenuity MP4"]
+    end
+
+    HUD --> DASH["Loopback dashboard"]
+    SIM --> DASH
+    MP4 --> DASH
+    WT --> RTSP["Factory-AIoT RTSP ingest"]
+    ST --> RTSP
+    RTSP --> WHEP["Separate WebRTC playback widgets"]
+```
 
 Optional live recognition adds inference and track labels to the webcam pipeline. The ordinary streaming measurements below used the HUD with inference disabled. The optional ESP32 bench integration sends sensor readings over MQTT/WSS and stays independent of both video publishers.
 
@@ -246,7 +271,6 @@ SkyWatch-AI/
 ├── radar_stream.py                 Independent simulated radar publisher
 ├── training/                      Dataset, evaluation, and export tooling
 ├── firmware/                      ESP32 firmware and bench documentation
-├── docs/architecture.svg          Static system diagram, PNG fallback beside it
 ├── docs/screenshots/              Watermarked interface captures
 ├── docs/reports/                  Dated engineering reports
 ├── models/ / runtime/             Local model artifacts and run evidence
