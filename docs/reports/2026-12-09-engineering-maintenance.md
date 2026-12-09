@@ -9,6 +9,103 @@
 **Scope:** README architecture rendering, offline recognition assessment, dashboard review,
 Factory-AIoT connectivity review, regression testing, and documentation.
 
+## Reliability follow-up
+
+### Baseline and findings
+
+The follow-up started with a clean `main` at `3998794`, matching
+`https://github.com/NAK-Kiet/GodEye-AI.git`. The existing architecture, responsive layout,
+replay, simulated radar, and telemetry recovery were already in place.
+
+| Issue | Finding or fix |
+| --- | --- |
+| Dashboard camera and publisher state | The camera was labeled `CONNECTING` while it was already supplying frames. It now reports local camera availability independently. The publishing row distinguishes connecting from reconnecting and prioritizes stale status over an old publishing error. |
+| Preview races | A response already in flight could still be displayed after the preview became inactive. The browser now rechecks activity after fetching the image and clears the obsolete source when hiding the preview. |
+| Recognition presentation | Current and historical entries are labeled `CANDIDATE`. Confidence and estimated range/bearing remain unverified, and `LOCKED` is a tracker state. Saved snapshots establish false locks, but cannot establish which tracker transition produced them. |
+| Webcam endurance | The historical capture remained near 24 FPS while the one-frame input queue dropped 8,637 frames. This establishes encoder-input backpressure; it does not identify the downstream component that caused it. |
+
+### Offline evidence and dataset integrity
+
+The existing labeled benchmark is retained for comparison. At confidence 0.25 it measured
+0.9183 precision, 0.9324 recall, 0.9253 F1, and 0.8219 mean matched IoU on 1,553 images.
+There were 135 unmatched predictions, including 35 duplicates. On the 2,216 static negative
+controls, 84 images (3.79%) produced at least one prediction. Section 4 gives the other
+thresholds and example failures. None of these figures measures live lock accuracy.
+
+The independent structural audit decoded 21,660 images and checked 22,464 labels across train,
+validation and test. It found no missing pairs, unreadable files, malformed rows, duplicate
+image stems, out-of-frame boxes, or SHA-256-identical images. One near-duplicate annotation
+pair (IoU 0.9591) in `test-000367` is part of the filtered benchmark and needs human review.
+The unfiltered test split also contains 521 boxes with a side under 32 pixels and 70 covering
+at least 90% of their images. These are inspection flags, not established annotation errors.
+All 613 perceptual-hash exclusions resolved to test images. Exact hashing does not disprove
+the earlier near-duplicate findings or establish flight-level independence. A structural pass
+cannot validate that every object is correctly labeled and every bounding box is complete.
+
+`training/README.md` documents a CC BY-NC 4.0 source and an attribution requirement. The
+referenced local license ledger was absent; source-by-source redistribution rights for
+imagery and derived weights remain unverified. The audit JSON and source imagery are local.
+
+### Connectivity and streaming
+
+The workspace had no publishing or MQTT credential and no `.env`. Both configured Factory-AIoT
+hostnames resolved, and the public dashboard shell returned HTTP 200. Anonymous player requests
+were checked separately:
+
+| Feed | Configured path | Anonymous player | Remote publisher and signed-in playback |
+| --- | --- | --- | --- |
+| Ordinary webcam | `factory.io/Kaine/esp32_object_detechtion` | HTTP 401 | Unverified |
+| Simulated radar | `factory.io/Kaine/skywatch_simulated_radar` | HTTP 401 | Unverified |
+
+The 401s came from the anonymous **player** requests. They cannot explain the reported widget
+status or establish an RTSP `ANNOUNCE` rejection. The synthetic RTSP Basic credential round trip
+passed, and a separate loopback RTSP receiver decoded 60 frames. Live Cloudflare tunnel behavior,
+authenticated playback, recovery, and remote publishing latency remain unverified.
+
+The local webcam and simulated radar smoke test passed with no reported errors or queue drops.
+The 30-minute concurrent encoder-to-null run is pending. This isolates capture and encoding
+from transport and ingest; remote publishing latency is outside its scope.
+
+For comparison, December 8's authenticated run measured 19.195 webcam encoder FPS overall
+and 15.002 simulated radar FPS. Webcam process CPU was 0.552 cores mean / 1.337 peak, with
+224.693 MiB mean / 261.824 MiB peak aggregate RSS. Radar measured 0.077 / 0.212 cores and
+123.626 / 134.355 MiB. These are historical publisher-tree measurements, not browser or
+current-run measurements.
+
+### Verification, security, and synchronization
+
+- All 39 Python regressions passed. All 26 Python files compiled and tracked JavaScript passed
+  syntax checks. Headless Chrome passed seven-width, dashboard outage and recovery, reconnecting, stale, publish error,
+  standby, replay, and simulated radar checks. Extended browser memory and other browser
+  engines were not measured.
+- The local dashboard binds to loopback. The credential-pattern review found no matching
+  committed values. `.gitignore` now also excludes root-level `/runs/`; checks covered `.env`,
+  runtime snapshots, datasets, and model files. FFmpeg still receives the RTSP URL in process
+  arguments, which remain visible to sufficiently privileged local inspection. No credential
+  exposure was confirmed or rotation performed. Tracked PNGs had no EXIF entries.
+- The authenticated GitHub README API returned the architecture image tag and PNG fallback
+  link. Both hosted asset blob IDs matched the local baseline commit. The current baseline
+  is synchronized; follow-up changes are uncommitted pending approval.
+
+Proposed changes for review:
+
+| Commit | Files |
+| --- | --- |
+| Ordinary maintenance | `.gitignore`, `web/app.js`, `test_skywatch.py`, `training/annotation_audit.py` |
+| Documentation | `VALIDATION.md`, `docs/reports/2026-12-09-engineering-maintenance.md` |
+
+The radar path regression covers simulated output; no simulation implementation change is
+proposed. The test fixture edits, endurance harness, samples, and audit JSON remain under the
+ignored `runtime/` tree.
+
+Next: after the isolated run, compare the encoder and input queue across the 21m40s boundary.
+For a signed-in remote run, correlate per-feed encoder progress with tunnel and ingest
+observations and authorized-player statistics on the same clock. Separately review the flagged
+label pair, track dataset provenance, and obtain a flight-disjoint holdout before making new
+accuracy claims.
+
+## Earlier architecture and evaluation pass
+
 This pass did not recreate the project or discard previous work. Detection, tracking, lock-on,
 streaming, Factory-AIoT paths, MQTT configuration, firmware, credentials, and dependencies were not
 modified.
@@ -42,10 +139,10 @@ modified.
 | GitHub could not render the Mermaid architecture block | Symptom confirmed; parser-level root cause not confirmed | GitHub showed **Unable to render rich display** while the block parsed locally. Renderer-version lag or a rejected label character are plausible, not proven. |
 | Live pipeline locks background regions and hair | Confirmed by saved snapshots | Three reviewed snapshots show 34-58% locks on background equipment and another person's hair. |
 | One physical drone produced multiple locks | Confirmed by saved snapshot | `lock-20261209T031226-99.jpg` shows three simultaneous locks: drone 55%, arm/propeller 34%, hair/head 34%. |
-| Low-confidence candidates are presented as locked | Confirmed by saved snapshots and thresholds | 34% and 45% locks are above the 0.20 lock-reacquire threshold, so the tracker confirms them. |
+| Low-confidence candidates are presented as locked | Confirmed by saved snapshots | The HUD displayed `LOCKED` on candidates at 34% and 45%. Snapshots do not identify the tracker transition. |
 | Exported model still fires on confusers | Confirmed by offline evaluation | Airplane 23.3%, bird 12.1%, frisbee 13.9%, kite 14.9% image fire rate at 0.25 on the small clean confuser subsets. |
 | `vision.json` transient-read race | Mitigated; original Windows failure mode unconfirmed | Prior retry/cache/dedup regression remains in place; this pass did not change it. |
-| Remote webcam endurance degradation | Confirmed throughput failure; bottleneck unresolved | December 8: 23.99 FPS until 21m40s, then 6.74 FPS; local capture stayed ~24 FPS; 8,637 queue drops; no new 401. |
+| Remote webcam endurance degradation | Confirmed encoder-input backpressure; downstream cause unresolved | December 8: 23.99 FPS until 21m40s, then 6.74 FPS; local capture stayed ~24 FPS; 8,637 queue drops; no new 401. |
 | Today's Factory-AIoT widgets show Camera is offline | Not reproducible from this workspace | No credentials in the environment, no `.env`, no publisher, FFmpeg, cloudflared, or tunnel process, and no listener on 18554/18555. |
 
 The offline metrics measure model behavior against annotations. The confidence value is the model's
@@ -166,9 +263,8 @@ The 10:11-10:15 webcam session saved 60 lock snapshots. Three directly confirm t
 | `lock-20261209T031406-179.jpg` | 58% lock on background equipment and a chair |
 | `lock-20261209T031226-99.jpg` | One physical drone held up, but three locks: drone 55%, arm/propeller 34%, another person's hair/head 34% |
 
-The snapshots contain people and remain local-only under `runtime/detections`. They show that the
-live false locks are not only a display problem: the tracker confirms confuser candidates at
-confidence levels above the 0.20 lock threshold.
+The snapshots contain people and remain local-only under `runtime/detections`. They show tracker
+status and the associated confidence, but do not identify the transition that produced the status.
 
 ### 4.6 Leakage and licensing limits
 
@@ -250,8 +346,8 @@ The reported failure after about 21 minutes 40 seconds matches the December 8 30
 - Local capture stayed near 24 FPS; the dashboard still showed `STREAM ONLINE`.
 - 8,637 frames were dropped in the queue feeding FFmpeg; no new 401 appeared.
 
-This is a throughput/backpressure failure between capture and the encoder, not an authentication
-failure. The precise bottleneck remains unresolved.
+These observations locate backpressure at the queue feeding the encoder. Encoder, tunnel, network,
+and ingest are potential downstream causes; the run did not isolate them.
 
 ---
 

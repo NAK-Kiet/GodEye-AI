@@ -23,7 +23,7 @@ import psutil
 import camera
 from skywatch_config import ROOT, RUNTIME
 from stream_tools import Progress, write_bytes, write_json
-from vision import DroneDetector, DroneSwarmTracker, DroneTracker, MotionDetector, annotate
+from vision import Detection, DroneDetector, DroneSwarmTracker, DroneTracker, MotionDetector, LABEL, annotate
 
 WIDTH, HEIGHT = map(int, camera.VIDEO_SIZE.split("x"))
 TELEMETRY = RUNTIME / "vision.json"
@@ -535,6 +535,8 @@ def run(detector, publish, seconds, fps_target=WORKSHOP_FPS, benchmark_only=Fals
                         camera.log("WARNING", "Could not initialize optional diagnostics")
                 inference_ms = None
                 detect_at = report_at = preview_at = 0
+                track_state = {"visible": False, "confidence": None, "tracking": False,
+                               "locked": False, "drones": []}
                 while time.monotonic() < deadline:
                     current, frame, captured_at = webcam.next(sequence)
                     skipped += current-sequence-1
@@ -559,16 +561,42 @@ def run(detector, publish, seconds, fps_target=WORKSHOP_FPS, benchmark_only=Fals
                             detect_at = now + 2
                         fresh_detections = detections
                         pending = None
+                        # Defense posture: reacquire/confirm faster for unlocked, approaching,
+                        # or high-threat tracks; keep a steady cadence for stable locks.
+                        threat = str(track_state.get("threat_level") or "").upper()
+                        urgent = threat in {"HIGH", "CRITICAL"} or any(
+                            item.get("approaching") for item in track_state.get("drones", []))
+                        if track_state.get("locked") and not urgent:
+                            detect_at = max(detect_at, now + DETECTION_INTERVAL)
+                        elif track_state.get("visible") or urgent:
+                            detect_at = max(detect_at, now + min(DETECTION_INTERVAL, .04))
+                        else:
+                            detect_at = now
                     motion_detections = (motion_detector.update(frame)
                                          if detector is not None else [])
                     if pool is not None and pending is None and now >= detect_at:
-                        pending = pool.submit(infer, detector, frame, motion_detections)
-                        detect_at = now+DETECTION_INTERVAL
+                        rois = []
+                        # Prioritize active tracks for zoomed reacquire/confirmation crops.
+                        for drone in track_state.get("drones", [])[:2]:
+                            box = drone.get("box")
+                            if box and len(box) == 4:
+                                # Track-gated zoom gives the model a magnified view around
+                                # the predicted/locked area for faster reacquire and tighter lock.
+                                rois.append(Detection(tuple(int(v) for v in box), LABEL,
+                                                      float(drone.get("confidence") or 0.0),
+                                                      "track"))
+                        # Motion ROIs help discover new targets; track ROIs keep lock responsive.
+                        rois.extend(motion_detections)
+                        pending = pool.submit(infer, detector, frame, rois[:4])
+                        # Locked targets: keep steady cadence. Searching/unlocked: scan faster.
+                        interval = DETECTION_INTERVAL if track_state.get("locked") else min(DETECTION_INTERVAL, .04)
+                        detect_at = now + interval
                     found = fresh_detections+motion_detections
                     visible = tracker.update(frame, found, now) if detector is not None else []
                     track_state = (tracker.state(now) if detector is not None
                                    else {"visible": False, "confidence": None,
-                                         "tracking": False, "locked": False})
+                                         "tracking": False, "locked": False, "drones": [],
+                                         "threat_level": None, "threat_score": None})
                     if diagnostics is not None:
                         try:
                             diagnostics.snapshot(frame, now, visible, found, inference_ms, tracker)

@@ -236,3 +236,9 @@ li time { margin-right: .85rem; color: var(--muted); font: .74rem var(--mono); }
   .section-head { flex-wrap: wrap; }
 }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto; } }
+
+.threat-banner { margin: .75rem 0 0; padding: .7rem .85rem; border-radius: 10px; border: 1px solid var(--line); background: #101826; font: 700 .76rem var(--mono); letter-spacing: .06em; text-transform: uppercase; }
+.threat-banner.tone-error { color: #FCA5A5; border-color: #7F1D1D; background: #2A1216; }
+.threat-banner.tone-warning { color: #FCD34D; border-color: #78350F; background: #2A1F0A; }
+.threat-banner.tone-cyan { color: #9BE7F5; border-color: #164E63; background: #0E2230; }
+.threat-banner.tone-success { color: #86EFAC; border-color: #14532D; background: #10261A; }

@@ -1,4 +1,4 @@
-"use strict";
+﻿"use strict";
 
 const byId = (id) => document.getElementById(id);
 const showBench = new URLSearchParams(location.search).get("bench") === "1";
@@ -43,7 +43,7 @@ function render(status) {
   const vision = status.vision;
   previewActive = ["publishing", "connecting", "publish failed", "local recognition"].includes(vision.status);
   const camera = {
-    publishing: ["ONLINE", "success"], connecting: ["CONNECTING", "warning"],
+    publishing: ["ONLINE", "success"], connecting: ["ONLINE", "success"],
     "publish failed": ["ONLINE", "success"], "local recognition": ["ONLINE", "success"],
     stopped: ["OFFLINE", "neutral"], stale: ["STALE", "warning"], idle: ["STANDBY", "neutral"],
   }[vision.status] || ["UNKNOWN", "neutral"];
@@ -60,17 +60,28 @@ function render(status) {
   byId("preview-state").textContent = previewActive ? "Waiting for a camera frame" : "Camera preview unavailable";
 
   byId("fps").textContent = previewActive && Number.isFinite(vision.fps)
-    ? `${vision.fps.toFixed(1)} FPS` : "—";
-  byId("resolution").textContent = vision.resolution || "—";
+    ? `${vision.fps.toFixed(1)} FPS` : "â€”";
+  byId("resolution").textContent = previewActive ? vision.resolution || "â€”" : "â€”";
   byId("recognition-results").hidden = vision.recognition_enabled !== true;
   const drone = vision.drone;
   const drones = Array.isArray(vision.drones) ? vision.drones : [];
-  byId("objects").textContent = !previewActive ? "—"
+  const threat = String(drone?.threat_level || (drones[0]?.threat_level) || "").toUpperCase();
+  const threatScore = Number.isFinite(drone?.threat_score) ? drone.threat_score : (Number.isFinite(drones[0]?.threat_score) ? drones[0].threat_score : null);
+  const threatTone = {CRITICAL:"error", HIGH:"error", MEDIUM:"warning", LOW:"cyan"}[threat] || "neutral";
+  const banner = byId("threat-banner");
+  if (banner) {
+    banner.textContent = !previewActive ? "AIRSPACE STATUS UNAVAILABLE"
+      : drones.length ? `AIRSPACE ALERT ${threat || "LOW"} \u00b7 ${drones.length} TRACK${drones.length===1?"":"S"}${threatScore!=null?` \u00b7 SCORE ${threatScore.toFixed(1)}`:""}${drones.some(d=>d.approaching)?" \u00b7 APPROACHING":""}`
+      : "AIRSPACE CLEAR \u00b7 No active drone track";
+    setTone(banner, !previewActive ? "neutral" : (drones.length ? threatTone : "success"));
+  }
+  byId("objects").textContent = !previewActive ? "\u2014"
     : drones.length > 1
-      ? `${drones.length} DRONES · ${drones.filter((item) => item.locked).length} LOCKED`
+      ? `${drones.length} CANDIDATES \u00b7 ${drones.filter((item) => item.locked).length} LOCKED \u00b7 ${threat || "LOW"}`
       : drone?.visible && Number.isFinite(drone.confidence)
-        ? `DRONE${drone.id ? ` #${padId(drone.id)}` : ""} ${Math.round(drone.confidence * 100)}% · ${drone.locked ? "LOCKED" : "VERIFYING"}${drone.tracking ? " · TRACKING" : ""}`
+        ? `CANDIDATE${drone.id ? ` #${padId(drone.id)}` : ""} ${Math.round(drone.confidence * 100)}% \u00b7 ${drone.locked ? "LOCKED" : "VERIFYING"}${drone.tracking ? " \u00b7 TRACKING" : ""} \u00b7 ${threat || "LOW"}${drone.approaching ? " \u00b7 APPROACHING" : ""}`
         : "NONE DETECTED";
+
   const history = Array.isArray(vision.detection_history) ? vision.detection_history : [];
   const recognitionEvents = history.filter((item) => item?.event === "lock").slice(-8).reverse();
   byId("detections").replaceChildren(...recognitionEvents.map((item) => {
@@ -85,9 +96,9 @@ function render(status) {
     }
     const identity = document.createElement(item.snapshot ? "a" : "span");
     identity.className = "detection-id";
-    identity.textContent = `DRONE #${padId(item.id)}`;
+    identity.textContent = `CANDIDATE #${padId(item.id)}`;
     if (item.snapshot) {
-      identity.setAttribute("aria-label", `Open recognition snapshot for drone #${padId(item.id)}`);
+      identity.setAttribute("aria-label", `Open recognition snapshot for candidate #${padId(item.id)}`);
       identity.href = `/detections/${encodeURIComponent(item.snapshot)}`;
       identity.target = "_blank";
       identity.rel = "noopener";
@@ -97,23 +108,27 @@ function render(status) {
     confidence.textContent = Number.isFinite(item.confidence) ? `${Math.round(item.confidence * 100)}% confidence` : "Confidence unavailable";
     const detail = document.createElement("span");
     detail.className = "detection-detail";
-    detail.textContent = [
+        detail.textContent = [
+      item.threat_level ? `Threat ${String(item.threat_level).toUpperCase()}` : "",
       Number.isFinite(item.range_m) ? `Est. range ${item.range_m.toFixed(0)} m` : "",
-      Number.isFinite(item.bearing_deg) ? `Est. bearing ${item.bearing_deg.toFixed(0)}°` : "",
-    ].filter(Boolean).join(" · ");
+      Number.isFinite(item.bearing_deg) ? `Est. bearing ${item.bearing_deg.toFixed(0)} deg` : "",
+      item.approaching ? "Approaching" : "",
+    ].filter(Boolean).join(" \u00b7 ");
     row.append(time, identity, confidence);
     if (detail.textContent) row.append(detail);
     return row;
   }));
   byId("detections-empty").hidden = recognitionEvents.length > 0;
 
-  const stream = vision.publish_error ? ["ERROR", "error"] : {
-    publishing: ["ONLINE", "success"], connecting: ["CONNECTING", "warning"],
+  const stream = {
+    publishing: ["ONLINE", "success"],
+    connecting: [vision.rtsp_reconnects > 0 ? "RECONNECTING" : "CONNECTING", "warning"],
+    "publish failed": [vision.publish_error || "PUBLISH FAILED", "error"],
     "local recognition": ["LOCAL MODE", "cyan"], stopped: ["OFFLINE", "neutral"],
     stale: ["STALE", "warning"], idle: ["AWAITING", "neutral"],
   }[vision.status] || ["UNKNOWN", "neutral"];
-  byId("stream").textContent = vision.publish_error || stream[0];
-  setTone(byId("stream"), vision.publish_error ? "error" : stream[1]);
+  byId("stream").textContent = stream[0];
+  setTone(byId("stream"), stream[1]);
 
   if (showBench) renderBench(status);
   const events = showBench ? status.events : status.events.filter((event) => event.message.startsWith("Recognition "));
@@ -133,15 +148,15 @@ function renderBench(status) {
   connection("esp32", status.esp32);
   const sensor = status.sensor;
   byId("distance-panel").hidden = sensor?.sensor_status !== "ok" || !Number.isFinite(sensor?.distance_cm);
-  byId("distance").textContent = Number.isFinite(sensor?.distance_cm) ? `${sensor.distance_cm.toFixed(1)} cm` : "—";
+  byId("distance").textContent = Number.isFinite(sensor?.distance_cm) ? `${sensor.distance_cm.toFixed(1)} cm` : "â€”";
   byId("sensor").textContent = sensor ? sensor.sensor_status.replaceAll("_", " ") : "Awaiting physical sensor";
-  byId("relay").textContent = status.relay?.toUpperCase() || "—";
+  byId("relay").textContent = status.relay?.toUpperCase() || "â€”";
   for (const button of relayButtons) {
     button.disabled = posting || !status.relay_ready || (status.pending && button.dataset.state === "on");
   }
   const result = status.last_command;
   byId("command").textContent = commandError || (status.pending ? "Awaiting ESP32 acknowledgement" :
-    result?.result === "applied" ? `Confirmed by ESP32 · ${result.latency_ms} ms` :
+    result?.result === "applied" ? `Confirmed by ESP32 Â· ${result.latency_ms} ms` :
     result ? result.result : status.relay_ready ? "Manual low-voltage indicator control" :
     "Manual relay control unavailable");
 }
@@ -157,13 +172,13 @@ async function update() {
     connection("mqtt", false);
     connection("esp32", false);
     for (const button of relayButtons) button.disabled = true;
-    byId("distance").textContent = "—";
+    byId("distance").textContent = "â€”";
     byId("distance-panel").hidden = true;
     byId("sensor").textContent = "Sensor data unavailable";
-    byId("relay").textContent = "—";
-    byId("fps").textContent = "—";
-    byId("resolution").textContent = "—";
-    byId("objects").textContent = "—";
+    byId("relay").textContent = "â€”";
+    byId("fps").textContent = "â€”";
+    byId("resolution").textContent = "â€”";
+    byId("objects").textContent = "â€”";
     byId("vision").textContent = "UNAVAILABLE";
     setTone(byId("vision"), "error");
     byId("recognition-status").textContent = "OFFLINE";
@@ -212,7 +227,9 @@ async function refreshPreview() {
     if (!previewActive) throw new Error("Preview inactive");
     const response = await fetch("/api/preview", {signal: AbortSignal.timeout(1000)});
     if (!response.ok || response.status === 204) throw new Error("Preview unavailable");
-    const next = URL.createObjectURL(await response.blob());
+    const frame = await response.blob();
+    if (!previewActive) throw new Error("Preview inactive");
+    const next = URL.createObjectURL(frame);
     preview.src = next;
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = next;
@@ -221,6 +238,7 @@ async function refreshPreview() {
   } catch {
     preview.hidden = true;
     previewState.hidden = false;
+    preview.removeAttribute("src");
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = null;
   } finally {
@@ -256,10 +274,10 @@ replay.addEventListener("playing", showReplay);
 replay.addEventListener("canplay", showReplay);
 replay.addEventListener("loadeddata", showReplay);
 replay.addEventListener("waiting", () => {
-  if (!replayFrame.hidden) setReplayStatus("Buffering replay…");
+  if (!replayFrame.hidden) setReplayStatus("Buffering replayâ€¦");
 });
 replay.addEventListener("stalled", () => {
-  setReplayStatus(replayFrame.hidden ? "Loading replay…" : "Buffering replay…");
+  setReplayStatus(replayFrame.hidden ? "Loading replayâ€¦" : "Buffering replayâ€¦");
 });
 function showReplayError() {
   clearTimeout(replayLoadTimer);

@@ -694,5 +694,59 @@ class VisionTests(unittest.TestCase):
         self.assertEqual(tracker.update(frame, [], 1.55), [])
 
 
+class MaintenanceContractTests(unittest.TestCase):
+    def test_latest_writer_keeps_newest_frame_and_counts_drops(self):
+        from recognize import LatestWriter
+
+        entered, release = threading.Event(), threading.Event()
+        seen = []
+
+        def write(frame):
+            seen.append(bytes(frame))
+            entered.set()
+            release.wait(2)
+
+        writer = LatestWriter(write)
+        try:
+            writer.submit(b"first")
+            self.assertTrue(entered.wait(2))
+            writer.submit(b"second")
+            writer.submit(b"third")
+            release.set()
+            deadline = time.monotonic() + 2
+            while b"third" not in seen and time.monotonic() < deadline:
+                time.sleep(.01)
+        finally:
+            release.set()
+            writer.stopped.set()
+            writer.thread.join(2)
+        self.assertEqual(seen[-1], b"third")
+        self.assertEqual(writer.dropped, 1)
+
+    def test_radar_path_is_separate_and_exactly_validated(self):
+        from radar_stream import validate_path
+
+        path = "factory.io/Kaine/skywatch_simulated_radar"
+        self.assertEqual(validate_path(path), path)
+        for rejected in ("factory.io/Kaine/esp32_object_detechtion",
+                         "factory.io/Kaine/ESP32_OBJECT_DETECHTION",
+                         "factory.io/Other/esp32_ultrasonic",
+                         "factory.io/Kaine/radar with spaces"):
+            with self.subTest(rejected=rejected), self.assertRaises(ValueError):
+                validate_path(rejected)
+
+    def test_exclusive_lock_releases_after_exception(self):
+        from process_guard import exclusive_file
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "owner.lock"
+            with self.assertRaises(RuntimeError):
+                with exclusive_file(path, "test owner"):
+                    with exclusive_file(path, "test owner"):
+                        self.fail("a second lock must fail")
+            with exclusive_file(path, "test owner"):
+                pass
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,27 @@
 # GODEYE AI validation
 
+## Reliability follow-up — December 9, 2026
+
+- The dashboard now separates an available local camera from a connecting or reconnecting
+  publisher, shows stale telemetry ahead of an old publishing error, and labels recognition
+  output as candidates. An in-flight preview response is discarded if the preview becomes
+  inactive, and the previous image URL is released.
+- Chrome checks passed at seven widths and covered dashboard outage and recovery, reconnecting, stale, publishing error,
+  replay seeking, buffering and missing media, simulated radar, and startup placeholders.
+  All 39 Python regressions passed, including newest-frame queue behavior, distinct radar
+  path validation, and release of the exclusive process lock on exception. The standalone
+  loopback RTSP test decoded 60 frames; the synthetic Basic authentication challenge passed.
+- A structural audit decoded 21,660 images and checked 22,464 boxes across train, validation,
+  and test. It found no exact image duplicates, missing pairs, unreadable images, malformed
+  rows, or out-of-frame boxes. It found one near-duplicate annotation pair (IoU 0.9591) in
+  `test-000367`, which is in the filtered benchmark. Human review of label completeness and
+  source-by-source licensing is still open.
+- Both hosted player paths independently returned HTTP 401 to anonymous requests, while the
+  dashboard URL returned 200. This tests reachability and playback access control; remote
+  publishing and signed-in playback were not exercised.
+
+[Follow-up evidence and outstanding checks](docs/reports/2026-12-09-engineering-maintenance.md#reliability-follow-up)
+
 ## Maintenance, architecture, and offline recognition assessment - December 9, 2026
 
 This pass changes presentation, evaluation tooling, and documentation only. Detection, tracking,
@@ -86,8 +108,8 @@ Three were reviewed directly:
 | `lock-20261209T031226-99.jpg` | One physical drone held up, but three simultaneous locks: the drone at 55%, its arm/propeller at 34%, and another person's hair and head at 34% |
 
 These confirm the reported background, hair, duplicate-box, and low-confidence-lock failures in the
-live pipeline. Every reported confidence is above the 0.20 lock-reacquire threshold, so the tracker
-confirmed those candidates rather than showing a single-frame detection. The snapshots contain people and are
+live pipeline. The snapshots show the displayed tracker state, but do not identify which transition
+produced it. The snapshots contain people and are
 retained locally only; they are not committed. No detection, tracking, or lock algorithm was changed
 in this pass.
 
@@ -132,8 +154,9 @@ The previously reported webcam endurance failure after about 21 minutes 40 secon
 December 8 run: publishing averaged 23.99 FPS until 15:40:55 ICT, 21 minutes 40 seconds after the
 15:19:15 start, then averaged 6.74 FPS. Local capture stayed near 24 FPS, the dashboard still showed
 `STREAM ONLINE`, and 8,637 frames were dropped in the queue feeding FFmpeg. No new 401 appeared in
-that window. This is an encoder/queue throughput failure, not evidence of an authentication relapse.
-The bottleneck and the December 8 401 root cause both remain unresolved.
+that window. The queue drops establish backpressure at the encoder input. They do not identify
+whether the encoder, tunnel, network, or ingest caused that backpressure. The upstream cause
+and the December 8 401 root cause both remain unresolved.
 
 ### Regression and static checks
 

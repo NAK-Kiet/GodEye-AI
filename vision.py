@@ -279,6 +279,33 @@ def estimated_range_m(box, width, drone_width_m=DRONE_WIDTH_M, fov=HORIZONTAL_FO
     return round(focal*drone_width_m/max(box[2], 1), 1)
 
 
+def assess_threat(report):
+    """Heuristic airspace threat cue for operator awareness (not a certified assessment)."""
+    confidence = float(report.get("confidence") or 0.0)
+    size_frac = float(report.get("size_frac") or 0.0)
+    range_m = report.get("range_m")
+    closing = float(report.get("closing_rate") or 0.0)
+    locked = bool(report.get("locked"))
+    score = 0.0
+    score += min(1.0, confidence) * 2.0
+    score += min(1.0, size_frac * 20.0) * 2.0
+    if isinstance(range_m, (int, float)):
+        score += max(0.0, min(1.0, (25.0 - float(range_m)) / 25.0)) * 2.5
+    if closing > 0.002:
+        score += min(1.0, closing / 0.02) * 1.5
+    if locked:
+        score += 0.75
+    level = "LOW"
+    if score >= 5.5:
+        level = "CRITICAL"
+    elif score >= 3.8:
+        level = "HIGH"
+    elif score >= 2.2:
+        level = "MEDIUM"
+    return {"threat_score": round(score, 2), "threat_level": level,
+            "approaching": closing > 0.002}
+
+
 class MotionDetector:
     """Find moving blobs as fallback DRONE candidates when the model misses."""
 
@@ -450,24 +477,32 @@ class DroneDetector:
 
     @staticmethod
     def _crops(frame, rois):
-        """Expand motion candidates into overlapping zoom crops, biggest first."""
+        """Expand motion/track candidates into overlapping zoom crops.
+
+        Track ROIs are kept first so active lock-on targets get zoomed inference
+        priority, which improves reacquire and box-tightening latency.
+        """
         height, width = frame.shape[:2]
         crops = []
         for roi in rois:
             box = roi.box if hasattr(roi, "box") else roi
+            source = getattr(roi, "source", None)
             x, y, box_width, box_height = box
-            margin_x, margin_y = box_width*ROI_MARGIN, box_height*ROI_MARGIN
+            # Track ROIs use a slightly wider margin to cover prediction error.
+            margin_scale = ROI_MARGIN * (1.15 if source == "track" else 1.0)
+            margin_x, margin_y = box_width*margin_scale, box_height*margin_scale
             x0 = int(max(0, x-margin_x))
             y0 = int(max(0, y-margin_y))
             x1 = int(min(width, x+box_width+margin_x))
             y1 = int(min(height, y+box_height+margin_y))
             if x1-x0 < ROI_MIN_PIXELS or y1-y0 < ROI_MIN_PIXELS:
                 continue
-            if any(_iou((x0, y0, x1-x0, y1-y0), (crop[0], crop[1], crop[2]-crop[0], crop[3]-crop[1])) > .8
-                   for crop in crops):
+            crop = (x0, y0, x1, y1)
+            if any(_iou((x0, y0, x1-x0, y1-y0), (c[0], c[1], c[2]-c[0], c[3]-c[1])) > .85
+                   for c in crops):
                 continue
-            crops.append((x0, y0, x1, y1))
-        return crops[:2]
+            crops.append(crop)
+        return crops[:4]
 
     def detect(self, frame, rois=()):
         height, width = frame.shape[:2]
@@ -636,6 +671,14 @@ class DroneTracker:
         state[2] = min(max(state[2], floor[0]), ceiling[0])
         state[3] = min(max(state[3], floor[1]), ceiling[1])
         return state
+
+    def predicted_box(self, now):
+        if self.position is None:
+            return None
+        if self.last_at is None:
+            return self._to_box(self.position)
+        dt = float(np.clip(now-self.last_at, 0.0, .5))
+        return self._to_box(self._clamp_size((self.position + self.velocity*dt).copy()))
 
     def _expired(self, now):
         if self.track is None:
@@ -890,10 +933,19 @@ class DroneTracker:
             return {"visible": False, "confidence": round(self.track.confidence, 4),
                     "tracking": False, "locked": False, "source": "motion",
                     "box": [round(value) for value in self.track.box]}
+        age = max(0.0, now-self.track.detected_at)
+        closing = 0.0
+        if self.position is not None:
+            # Positive means apparent size growing (potentially approaching).
+            closing = float((self.velocity[2]+self.velocity[3]) / max(self.position[2]+self.position[3], 1.0))
+        predicted = self.predicted_box(now)
         return {"visible": True, "confidence": round(self.track.confidence, 4),
-                "tracking": self.locked or now-self.track.detected_at > .20,
+                "tracking": self.locked or age > .20,
                 "locked": self.locked, "source": self.track.source,
-                "box": [round(value) for value in self.track.box]}
+                "box": [round(value) for value in self.track.box],
+                "predicted_box": [round(value) for value in predicted] if predicted else None,
+                "last_seen_age_s": round(age, 2),
+                "closing_rate": round(closing, 4)}
 
 
 @dataclass
@@ -998,6 +1050,10 @@ class DroneSwarmTracker:
                 continue
             if not moving and candidate.confidence < self.static_confidence:
                 continue
+            # Avoid spawning a duplicate track for a target already being tracked.
+            if any(_iou(candidate.box, box) > .20 or _overlap_smaller(candidate.box, box) > .35
+                   for box in (self._box(slot) for slot in self.tracks) if box is not None):
+                continue
             ready.append(candidate)
         for candidate in ready:
             self.candidates.remove(candidate)
@@ -1074,19 +1130,24 @@ class DroneSwarmTracker:
             if not state["visible"]:
                 continue
             box = state.get("box", [0, 0, 0, 0])
-            reports.append({**state, "id": slot.identifier,
-                            "bearing_deg": bearing_degrees(box, width),
-                            "size_frac": size_fraction(box, width, height),
-                            "range_m": estimated_range_m(box, width)})
-        reports.sort(key=lambda item: (bool(item.get("locked")),
+            report = {**state, "id": slot.identifier,
+                      "bearing_deg": bearing_degrees(box, width),
+                      "size_frac": size_fraction(box, width, height),
+                      "range_m": estimated_range_m(box, width)}
+            report.update(assess_threat(report))
+            reports.append(report)
+        reports.sort(key=lambda item: (item.get("threat_score", 0.0),
+                                       bool(item.get("locked")),
                                        item.get("confidence") or 0.0), reverse=True)
         if reports:
             primary = dict(reports[0])
             primary["visible"] = True
             primary["drones"] = reports
+            primary["threat_level"] = primary.get("threat_level")
+            primary["threat_score"] = primary.get("threat_score")
             return primary
         return {"visible": False, "confidence": None, "tracking": False, "locked": False,
-                "source": None, "drones": []}
+                "source": None, "drones": [], "threat_level": None, "threat_score": None}
 
 
 def _hud_font_directories():
