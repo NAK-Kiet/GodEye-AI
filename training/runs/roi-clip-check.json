@@ -1,0 +1,23 @@
+{
+  "125cc9659c284f35a92d705df32f7d31_in.mp4": {
+    "frames": 60,
+    "whole_hits": 39,
+    "roi_hits": 41,
+    "roi_only_frames": 2,
+    "roi_only_mean_conf": 0.548
+  },
+  "28c72ed6347947279450066549beac46_in.mp4": {
+    "frames": 60,
+    "whole_hits": 60,
+    "roi_hits": 60,
+    "roi_only_frames": 0,
+    "roi_only_mean_conf": null
+  },
+  "b10dbcf1668e4da8b765e3591e8bda59_in.mp4": {
+    "frames": 60,
+    "whole_hits": 47,
+    "roi_hits": 48,
+    "roi_only_frames": 1,
+    "roi_only_mean_conf": 0.672
+  }
+}

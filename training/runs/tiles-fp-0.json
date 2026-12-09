@@ -1,0 +1,11 @@
+{
+  "model": "drone-yolo11n-finetuned-640.onnx",
+  "tiles": 0,
+  "images": 600,
+  "fired_015": 7,
+  "fired_050": 1,
+  "boxes": 8,
+  "pct_fired_015": 1.17,
+  "pct_fired_050": 0.17,
+  "mean_ms": 24.3
+}

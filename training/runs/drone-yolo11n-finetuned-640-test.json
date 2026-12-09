@@ -1,0 +1,12 @@
+{
+  "model": "models\\drone-yolo11n-finetuned-640.onnx",
+  "data": "training\\data_split\\data.yaml",
+  "split": "test",
+  "metrics": {
+    "metrics/precision(B)": 0.936412732224527,
+    "metrics/recall(B)": 0.882656296080563,
+    "metrics/mAP50(B)": 0.9214427217570317,
+    "metrics/mAP50-95(B)": 0.598973742209757,
+    "fitness": 0.598973742209757
+  }
+}

@@ -1,0 +1,105 @@
+{
+  "model": "models\\drone-yolo11n-finetuned-640.onnx",
+  "note": "hard negatives are model-mined false positives; selection-biased, not a random control",
+  "images": 414,
+  "model_only": {
+    "0.1": {
+      "images": 414,
+      "images_fired": 153,
+      "boxes": 207,
+      "categories": {
+        "hard_negatives": {
+          "images": 414,
+          "images_fired": 153,
+          "boxes": 207,
+          "images_fired_rate": 0.3696,
+          "boxes_per_image": 0.5
+        }
+      },
+      "images_fired_rate": 0.3696,
+      "boxes_per_image": 0.5
+    },
+    "0.25": {
+      "images": 414,
+      "images_fired": 109,
+      "boxes": 128,
+      "categories": {
+        "hard_negatives": {
+          "images": 414,
+          "images_fired": 109,
+          "boxes": 128,
+          "images_fired_rate": 0.2633,
+          "boxes_per_image": 0.3092
+        }
+      },
+      "images_fired_rate": 0.2633,
+      "boxes_per_image": 0.3092
+    },
+    "0.5": {
+      "images": 414,
+      "images_fired": 57,
+      "boxes": 63,
+      "categories": {
+        "hard_negatives": {
+          "images": 414,
+          "images_fired": 57,
+          "boxes": 63,
+          "images_fired_rate": 0.1377,
+          "boxes_per_image": 0.1522
+        }
+      },
+      "images_fired_rate": 0.1377,
+      "boxes_per_image": 0.1522
+    }
+  },
+  "pipeline": {
+    "0.12": {
+      "images": 414,
+      "images_fired": 145,
+      "boxes": 164,
+      "categories": {
+        "hard_negatives": {
+          "images": 414,
+          "images_fired": 145,
+          "boxes": 164,
+          "images_fired_rate": 0.3502,
+          "boxes_per_image": 0.3961
+        }
+      },
+      "images_fired_rate": 0.3502,
+      "boxes_per_image": 0.3961
+    },
+    "0.25": {
+      "images": 414,
+      "images_fired": 109,
+      "boxes": 120,
+      "categories": {
+        "hard_negatives": {
+          "images": 414,
+          "images_fired": 109,
+          "boxes": 120,
+          "images_fired_rate": 0.2633,
+          "boxes_per_image": 0.2899
+        }
+      },
+      "images_fired_rate": 0.2633,
+      "boxes_per_image": 0.2899
+    },
+    "0.5": {
+      "images": 414,
+      "images_fired": 57,
+      "boxes": 63,
+      "categories": {
+        "hard_negatives": {
+          "images": 414,
+          "images_fired": 57,
+          "boxes": 63,
+          "images_fired_rate": 0.1377,
+          "boxes_per_image": 0.1522
+        }
+      },
+      "images_fired_rate": 0.1377,
+      "boxes_per_image": 0.1522
+    }
+  }
+}

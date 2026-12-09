@@ -1,0 +1,12 @@
+{
+  "model": "models\\drone-yolo11n-480.onnx",
+  "data": "training\\data_split\\data.yaml",
+  "split": "test",
+  "metrics": {
+    "metrics/precision(B)": 0.46153908833057367,
+    "metrics/recall(B)": 0.20609884332281808,
+    "metrics/mAP50(B)": 0.1720227942627908,
+    "metrics/mAP50-95(B)": 0.06696149794390947,
+    "fitness": 0.06696149794390947
+  }
+}
