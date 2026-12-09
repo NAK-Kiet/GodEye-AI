@@ -1,0 +1,162 @@
+[
+  {
+    "model": "models\\drone-yolo11n-480.onnx",
+    "clips": {
+      "125cc9659c284f35a92d705df32f7d31_in.mp4": {
+        "frames": 60,
+        "frames_with_detection": 10,
+        "detection_rate": 0.1667,
+        "mean_confidence_when_detected": 0.4079,
+        "mean_detections_per_frame": 0.183,
+        "mean_inference_ms": 15.48,
+        "input_size": 480
+      },
+      "28c72ed6347947279450066549beac46_in.mp4": {
+        "frames": 60,
+        "frames_with_detection": 52,
+        "detection_rate": 0.8667,
+        "mean_confidence_when_detected": 0.4919,
+        "mean_detections_per_frame": 0.9,
+        "mean_inference_ms": 15.37,
+        "input_size": 480
+      },
+      "b10dbcf1668e4da8b765e3591e8bda59_in.mp4": {
+        "frames": 60,
+        "frames_with_detection": 47,
+        "detection_rate": 0.7833,
+        "mean_confidence_when_detected": 0.462,
+        "mean_detections_per_frame": 1.033,
+        "mean_inference_ms": 15.01,
+        "input_size": 480
+      }
+    }
+  },
+  {
+    "model": "models\\drone-yolo11n-finetuned-480.onnx",
+    "clips": {
+      "125cc9659c284f35a92d705df32f7d31_in.mp4": {
+        "frames": 60,
+        "frames_with_detection": 57,
+        "detection_rate": 0.95,
+        "mean_confidence_when_detected": 0.4098,
+        "mean_detections_per_frame": 1.117,
+        "mean_inference_ms": 15.53,
+        "input_size": 480
+      },
+      "28c72ed6347947279450066549beac46_in.mp4": {
+        "frames": 60,
+        "frames_with_detection": 60,
+        "detection_rate": 1.0,
+        "mean_confidence_when_detected": 0.6637,
+        "mean_detections_per_frame": 1.0,
+        "mean_inference_ms": 15.33,
+        "input_size": 480
+      },
+      "b10dbcf1668e4da8b765e3591e8bda59_in.mp4": {
+        "frames": 60,
+        "frames_with_detection": 56,
+        "detection_rate": 0.9333,
+        "mean_confidence_when_detected": 0.5947,
+        "mean_detections_per_frame": 2.083,
+        "mean_inference_ms": 15.42,
+        "input_size": 480
+      }
+    }
+  },
+  {
+    "model": "models\\drone-yolo11n-finetuned-640.onnx",
+    "clips": {
+      "125cc9659c284f35a92d705df32f7d31_in.mp4": {
+        "frames": 60,
+        "frames_with_detection": 57,
+        "detection_rate": 0.95,
+        "mean_confidence_when_detected": 0.5007,
+        "mean_detections_per_frame": 1.267,
+        "mean_inference_ms": 23.83,
+        "input_size": 640
+      },
+      "28c72ed6347947279450066549beac46_in.mp4": {
+        "frames": 60,
+        "frames_with_detection": 60,
+        "detection_rate": 1.0,
+        "mean_confidence_when_detected": 0.6776,
+        "mean_detections_per_frame": 1.0,
+        "mean_inference_ms": 23.78,
+        "input_size": 640
+      },
+      "b10dbcf1668e4da8b765e3591e8bda59_in.mp4": {
+        "frames": 60,
+        "frames_with_detection": 60,
+        "detection_rate": 1.0,
+        "mean_confidence_when_detected": 0.6165,
+        "mean_detections_per_frame": 2.867,
+        "mean_inference_ms": 23.93,
+        "input_size": 640
+      }
+    }
+  },
+  {
+    "model": "models\\drone-yolo11n-finetuned-480-noneg.onnx",
+    "clips": {
+      "125cc9659c284f35a92d705df32f7d31_in.mp4": {
+        "frames": 60,
+        "frames_with_detection": 53,
+        "detection_rate": 0.8833,
+        "mean_confidence_when_detected": 0.5205,
+        "mean_detections_per_frame": 0.933,
+        "mean_inference_ms": 14.77,
+        "input_size": 480
+      },
+      "28c72ed6347947279450066549beac46_in.mp4": {
+        "frames": 60,
+        "frames_with_detection": 60,
+        "detection_rate": 1.0,
+        "mean_confidence_when_detected": 0.7019,
+        "mean_detections_per_frame": 1.0,
+        "mean_inference_ms": 15.15,
+        "input_size": 480
+      },
+      "b10dbcf1668e4da8b765e3591e8bda59_in.mp4": {
+        "frames": 60,
+        "frames_with_detection": 55,
+        "detection_rate": 0.9167,
+        "mean_confidence_when_detected": 0.5375,
+        "mean_detections_per_frame": 1.95,
+        "mean_inference_ms": 15.1,
+        "input_size": 480
+      }
+    }
+  },
+  {
+    "model": "models\\drone-yolo11n-finetuned-640-noneg.onnx",
+    "clips": {
+      "125cc9659c284f35a92d705df32f7d31_in.mp4": {
+        "frames": 60,
+        "frames_with_detection": 55,
+        "detection_rate": 0.9167,
+        "mean_confidence_when_detected": 0.5515,
+        "mean_detections_per_frame": 0.95,
+        "mean_inference_ms": 22.79,
+        "input_size": 640
+      },
+      "28c72ed6347947279450066549beac46_in.mp4": {
+        "frames": 60,
+        "frames_with_detection": 60,
+        "detection_rate": 1.0,
+        "mean_confidence_when_detected": 0.7292,
+        "mean_detections_per_frame": 1.0,
+        "mean_inference_ms": 23.67,
+        "input_size": 640
+      },
+      "b10dbcf1668e4da8b765e3591e8bda59_in.mp4": {
+        "frames": 60,
+        "frames_with_detection": 60,
+        "detection_rate": 1.0,
+        "mean_confidence_when_detected": 0.5489,
+        "mean_detections_per_frame": 2.383,
+        "mean_inference_ms": 23.92,
+        "input_size": 640
+      }
+    }
+  }
+]

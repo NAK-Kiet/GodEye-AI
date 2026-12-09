@@ -1,0 +1,66 @@
+[
+  {
+    "model": "models\\drone-yolo11n-480.onnx",
+    "clips": {
+      "125cc9659c284f35a92d705df32f7d31_in.mp4": {
+        "frames": 60,
+        "frames_with_detection": 10,
+        "detection_rate": 0.1667,
+        "mean_confidence_when_detected": 0.4079,
+        "mean_detections_per_frame": 0.183,
+        "mean_inference_ms": 12.5,
+        "input_size": 480
+      },
+      "28c72ed6347947279450066549beac46_in.mp4": {
+        "frames": 60,
+        "frames_with_detection": 52,
+        "detection_rate": 0.8667,
+        "mean_confidence_when_detected": 0.4919,
+        "mean_detections_per_frame": 0.9,
+        "mean_inference_ms": 12.73,
+        "input_size": 480
+      },
+      "b10dbcf1668e4da8b765e3591e8bda59_in.mp4": {
+        "frames": 60,
+        "frames_with_detection": 47,
+        "detection_rate": 0.7833,
+        "mean_confidence_when_detected": 0.462,
+        "mean_detections_per_frame": 1.033,
+        "mean_inference_ms": 12.38,
+        "input_size": 480
+      }
+    }
+  },
+  {
+    "model": "training\\data_download\\yolo11n-drone-640.onnx",
+    "clips": {
+      "125cc9659c284f35a92d705df32f7d31_in.mp4": {
+        "frames": 60,
+        "frames_with_detection": 6,
+        "detection_rate": 0.1,
+        "mean_confidence_when_detected": 0.5349,
+        "mean_detections_per_frame": 0.1,
+        "mean_inference_ms": 20.16,
+        "input_size": 640
+      },
+      "28c72ed6347947279450066549beac46_in.mp4": {
+        "frames": 60,
+        "frames_with_detection": 22,
+        "detection_rate": 0.3667,
+        "mean_confidence_when_detected": 0.5094,
+        "mean_detections_per_frame": 0.367,
+        "mean_inference_ms": 19.86,
+        "input_size": 640
+      },
+      "b10dbcf1668e4da8b765e3591e8bda59_in.mp4": {
+        "frames": 60,
+        "frames_with_detection": 44,
+        "detection_rate": 0.7333,
+        "mean_confidence_when_detected": 0.5715,
+        "mean_detections_per_frame": 1.333,
+        "mean_inference_ms": 19.79,
+        "input_size": 640
+      }
+    }
+  }
+]

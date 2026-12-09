@@ -1,0 +1,38 @@
+[
+  {
+    "model": "models\\drone-yolo11n-finetuned-640.onnx",
+    "tiles": 2,
+    "clips": {
+      "125cc9659c284f35a92d705df32f7d31_in.mp4": {
+        "frames": 60,
+        "frames_with_detection": 52,
+        "detection_rate": 0.8667,
+        "mean_confidence_when_detected": 0.5576,
+        "mean_detections_per_frame": 0.867,
+        "mean_inference_ms": 87.92,
+        "input_size": 640,
+        "tiles": 2
+      },
+      "28c72ed6347947279450066549beac46_in.mp4": {
+        "frames": 60,
+        "frames_with_detection": 60,
+        "detection_rate": 1.0,
+        "mean_confidence_when_detected": 0.6905,
+        "mean_detections_per_frame": 1.0,
+        "mean_inference_ms": 85.31,
+        "input_size": 640,
+        "tiles": 2
+      },
+      "b10dbcf1668e4da8b765e3591e8bda59_in.mp4": {
+        "frames": 60,
+        "frames_with_detection": 60,
+        "detection_rate": 1.0,
+        "mean_confidence_when_detected": 0.8084,
+        "mean_detections_per_frame": 2.933,
+        "mean_inference_ms": 91.89,
+        "input_size": 640,
+        "tiles": 2
+      }
+    }
+  }
+]
