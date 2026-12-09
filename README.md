@@ -14,7 +14,8 @@
   <a href="#measured-results">Measured results</a> ·
   <a href="#getting-started">Getting started</a> ·
   <a href="VALIDATION.md">Validation record</a> ·
-  <a href="docs/reports/2026-12-08-daily-engineering-report.md">Engineering report</a>
+  <a href="docs/reports/2026-12-09-engineering-maintenance.md">Dec 9 report</a> ·
+  <a href="docs/reports/2026-12-08-daily-engineering-report.md">Dec 8 report</a>
 </p>
 
 ## Overview

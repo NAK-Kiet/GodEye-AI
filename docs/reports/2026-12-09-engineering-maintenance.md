@@ -1,0 +1,329 @@
+# GODEYE AI - Engineering maintenance and validation
+
+**Date:** December 9, 2026
+
+**Project directory:** `C:\Users\Alien\Projects\SkyWatch-AI`
+
+**Repository:** `NAK-Kiet/GodEye-AI` (private)
+
+**Scope:** README architecture rendering, offline recognition assessment, dashboard review,
+Factory-AIoT connectivity review, regression testing, and documentation.
+
+This pass did not recreate the project or discard previous work. Detection, tracking, lock-on,
+streaming, Factory-AIoT paths, MQTT configuration, firmware, credentials, and dependencies were not
+modified.
+
+---
+
+## 1. Executive summary
+
+- The README Mermaid block was replaced with a self-contained static SVG and a PNG fallback. GitHub's
+  authenticated Markdown renderer now emits the image tag, and both assets are present on `main`.
+- The shipped 640 ONNX detector was re-evaluated on the leakage-filtered held-out split and on 2,216
+  leakage-free negative controls. The December 8 clean-control figures reproduced exactly:
+  precision 0.918, recall 0.932, F1 0.925 at confidence 0.25, and 3.79% of negative images fired.
+- Today's saved live snapshots confirm background, hair, duplicate-box, and low-confidence lock
+  failures. The dashboard now states that `LOCKED` means tracker confirmation, not a certified
+  object.
+- Factory-AIoT configuration matches the confirmed account details, and a synthetic RTSP Basic
+  `ANNOUNCE` round trip passed. Today's workspace had no credentials and no publisher running, so the
+  external **Camera is offline** state could not be reproduced or attributed to authentication.
+- The previously reported ~21m40s webcam endurance failure is a throughput/queue bottleneck, not an
+  authentication relapse.
+- All 36 offline regressions, Python compilation, JavaScript syntax checks, headless responsive UI
+  checks, and `git diff --check` passed.
+
+---
+
+## 2. Confirmed root causes and findings
+
+| Finding | Status | Evidence |
+| --- | --- | --- |
+| GitHub could not render the Mermaid architecture block | Symptom confirmed; parser-level root cause not confirmed | GitHub showed **Unable to render rich display** while the block parsed locally. Renderer-version lag or a rejected label character are plausible, not proven. |
+| Live pipeline locks background regions and hair | Confirmed by saved snapshots | Three reviewed snapshots show 34-58% locks on background equipment and another person's hair. |
+| One physical drone produced multiple locks | Confirmed by saved snapshot | `lock-20261209T031226-99.jpg` shows three simultaneous locks: drone 55%, arm/propeller 34%, hair/head 34%. |
+| Low-confidence candidates are presented as locked | Confirmed by saved snapshots and thresholds | 34% and 45% locks are above the 0.20 lock-reacquire threshold, so the tracker confirms them. |
+| Exported model still fires on confusers | Confirmed by offline evaluation | Airplane 23.3%, bird 12.1%, frisbee 13.9%, kite 14.9% image fire rate at 0.25 on the small clean confuser subsets. |
+| `vision.json` transient-read race | Mitigated; original Windows failure mode unconfirmed | Prior retry/cache/dedup regression remains in place; this pass did not change it. |
+| Remote webcam endurance degradation | Confirmed throughput failure; bottleneck unresolved | December 8: 23.99 FPS until 21m40s, then 6.74 FPS; local capture stayed ~24 FPS; 8,637 queue drops; no new 401. |
+| Today's Factory-AIoT widgets show Camera is offline | Not reproducible from this workspace | No credentials in the environment, no `.env`, no publisher, FFmpeg, cloudflared, or tunnel process, and no listener on 18554/18555. |
+
+The offline metrics measure model behavior against annotations. The confidence value is the model's
+own score, not a calibrated probability and not evidence that a live lock is a real drone.
+
+---
+
+## 3. Completed fixes
+
+### 3.1 Static architecture diagram
+
+- Added `docs/architecture.svg` (1280x800) with three independent lanes: ordinary webcam streaming,
+  offline computer vision research, and independent simulation. It also shows the two separate
+  Factory-AIoT RTSP paths and the local dashboard relationship.
+- Added `docs/architecture.png` (2560x1600, 2x render) as a fallback.
+- Replaced the failing README Mermaid block with the SVG and a link to the PNG.
+- The SVG has its own navy canvas and light text, so its contrast does not depend on the GitHub page
+  theme. It contains no external fonts, images, or scripts.
+- The diagram explicitly labels simulation-only outputs, unverified recognition estimates, and
+  environment-only credentials.
+
+Mermaid compatibility notes: GitHub's renderer can lag the syntax accepted by local tools, and
+special characters in node labels are a common parser failure source. The exact cause of this block's
+failure was not confirmed, so the static asset removes the dependency rather than asserting a fix.
+
+### 3.2 Dashboard wording and separation
+
+- Renamed the camera stat **STREAM** to **PUBLISHING**.
+- Added: *"This row reports the local publisher. Factory-AIoT player status is an external service and
+  is not inferred from the local camera."*
+- Expanded the recognition-history note: *"LOCKED means the tracker held a candidate across frames,
+  not that the object is certified."*
+- Regenerated the desktop, mobile, radar, and HUD captures. All retain the **SIMULATION PREVIEW** mark
+  or **SIMULATION** badge.
+
+### 3.3 Evaluation tooling and documentation
+
+- Re-ran the existing `training/recognition_report.py`; no detector, tracker, or streaming code was
+  changed.
+- Produced a local failure montage and a local example index under `runtime/`. These are not committed
+  because the images come from third-party datasets and contain people.
+- Added the December 9 record to `VALIDATION.md` and updated the README measurements.
+
+---
+
+## 4. Offline recognition evaluation results
+
+### 4.1 Protocol
+
+- Model: `models/drone-yolo11n-finetuned-640.onnx`, input 640.
+- Model-only pass: the same letterbox and ONNX inference as the live code, then plain NMS at IoU 0.70.
+- Live-pipeline pass: box fusion, NMS, and the shipped detection gate. ROI zoom is motion-gated, and
+  no ROIs were supplied for static controls.
+- Matching: greedy at IoU 0.50. An extra box overlapping an already matched truth at IoU >= 0.30 is a
+  duplicate. Boxes on positive images that match no truth are extra false positives.
+- Positives: `training/data_split_full` test split after excluding 613 of 2,166 stems (28.3%) with a
+  perceptual-hash neighbour in train or validation. 1,553 images and 1,628 ground-truth drones remain.
+- Negatives: 2,216 leakage-free controls in `runtime/clean-negatives`: 1,901 unused COCO val2017
+  images plus 315 confuser scenes/crops whose source image was unused (airplane 86, bird 99, frisbee
+  36, kite 94). The 414 model-mined hard negatives were excluded as selection-biased.
+
+### 4.2 Drone positives
+
+| Confidence | Precision | Recall | F1 | Mean IoU | Median IoU | IoU >= 0.75 | Extra boxes | Duplicates/image | Images with duplicate |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.12 | 0.855 | 0.940 | 0.896 | 0.821 | 0.842 | 77.4% | 260 | 0.072 | 6.6% |
+| 0.25 | 0.918 | 0.932 | 0.925 | 0.822 | 0.842 | 77.7% | 135 | 0.023 | 2.1% |
+| 0.50 | 0.967 | 0.889 | 0.926 | 0.828 | 0.846 | 80.2% | 50 | 0.002 | 0.2% |
+
+### 4.3 Negative controls
+
+| Confidence | Model-only images fired | Model-only rate | Pipeline images fired | Pipeline rate | Pipeline boxes/image |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.12 | 135 / 2,216 | 6.09% | 135 / 2,216 | 6.09% | 0.064 |
+| 0.25 | 84 / 2,216 | 3.79% | 84 / 2,216 | 3.79% | 0.040 |
+| 0.50 | 48 / 2,216 | 2.17% | 48 / 2,216 | 2.17% | 0.022 |
+
+At confidence 0.25 by category:
+
+| Control group | Images | Fired | Rate |
+| --- | ---: | ---: | ---: |
+| Clean COCO val2017 | 1,901 | 33 | 1.74% |
+| Airplane confuser | 86 | 20 | 23.26% |
+| Bird confuser | 99 | 12 | 12.12% |
+| Frisbee confuser | 36 | 5 | 13.89% |
+| Kite confuser | 94 | 14 | 14.89% |
+
+The clean COCO rate is the best available generalization estimate. The confuser subsets are small and
+selection-biased toward hard cases, so their percentages have wide uncertainty and must not be pooled
+with the COCO rate. The model is stable: the December 9 run reproduced the December 8 clean figures
+exactly.
+
+### 4.4 Representative failures
+
+| Example | Observation |
+| --- | --- |
+| Clean COCO background with an airplane | False positive at 0.914 |
+| Airplane confuser crop | False positive at 0.919 |
+| Bird confuser crop | False positive at 0.871 |
+| Kite confuser (flag kite) | False positive at 0.706 |
+| Frisbee scene with people | False positive at 0.730 |
+| `test-000245.jpg` | Two ground-truth drones; three extra boxes on one drone |
+| `test-000776.jpg` | Six ground-truth drones; one drone unmatched |
+| `test-000845.jpg` | Matched drone at the 0.12 floor, below the 0.25 display tier |
+| `test-000422.jpg` | Matched box at IoU 0.50, a loose localization at the match boundary |
+
+Local artifacts: `runtime/recognition-report-2026-12-09-clean.json`,
+`runtime/recognition-failures.png`, and `runtime/recognition-failures-2026-12-09.json`. They are not
+committed because of dataset licensing and privacy.
+
+### 4.5 Live snapshot review
+
+The 10:11-10:15 webcam session saved 60 lock snapshots. Three directly confirm the reported failures:
+
+| Snapshot | Observed |
+| --- | --- |
+| `lock-20261209T031505-217.jpg` | 45% lock on background equipment; 165x179 box at the left frame edge; estimated range 1.9 m |
+| `lock-20261209T031406-179.jpg` | 58% lock on background equipment and a chair |
+| `lock-20261209T031226-99.jpg` | One physical drone held up, but three locks: drone 55%, arm/propeller 34%, another person's hair/head 34% |
+
+The snapshots contain people and remain local-only under `runtime/detections`. They show that the
+live false locks are not only a display problem: the tracker confirms confuser candidates at
+confidence levels above the 0.20 lock threshold.
+
+### 4.6 Leakage and licensing limits
+
+- The leakage exclusion is image-level. Same-flight or near-time frame correlation can remain.
+- The positive split is not flight-separated, so performance on unseen environments is not
+  established.
+- COCO and confuser imagery is third-party material. Redistribution and model-training rights have not
+  been fully reviewed. No dataset image is committed in this pass.
+- The negative controls measure images, not continuous live video. A per-image false-positive rate
+  does not translate directly to a lock rate over time.
+
+No claim is made that live recognition accuracy improved. The live performance and sustained
+false-lock rate remain unverified.
+
+---
+
+## 5. Dashboard improvements
+
+- Responsive layouts were rechecked at 320, 430, 560, 900, 980, 981, and 1440 px with no overflow,
+  clipping, overlap, or browser console errors.
+- Local publisher state is now labeled **PUBLISHING** and is explicitly separated from Factory-AIoT
+  player status.
+- Recognition history keeps UTC timestamps, model confidence, and estimated range/bearing marked
+  unverified, and now defines `LOCKED` as tracker confirmation.
+- Empty, loading, buffering, stale, and offline states remain explicit.
+- Replay controls remain clear of the simulation badge; the simulated radar remains paused/resumable
+  and independent of live recognition.
+- Updated captures: `docs/screenshots/dashboard-desktop.png`,
+  `docs/screenshots/dashboard-mobile.png`, `docs/screenshots/radar-simulated.png`, and
+  `docs/screenshots/hud-render-check.png`.
+
+---
+
+## 6. Factory-AIoT connectivity results
+
+### 6.1 Configuration verification
+
+| Item | Confirmed value | Repository state |
+| --- | --- | --- |
+| RTSP host | `iot-rtsp.kh-drdc.com` | `camera.py` matches |
+| Ordinary path | `factory.io/Kaine/esp32_object_detechtion` | Preserved exactly, including the `detechtion` spelling |
+| Simulated radar path | `factory.io/Kaine/skywatch_simulated_radar` | Default in `run-all.ps1`; validated as a separate topic |
+| RTSP username | `Kaine` | Default with optional `SKYWATCH_RTSP_USERNAME` override |
+| RTSP password | Same as the MQTT client password | Read only from `SKYWATCH_RTSP_PASSWORD`, popped from the environment, masked when prompted |
+| MQTT broker | `wss://iot-mqtt-broker.kh-drdc.com/` | Client uses TLS and port 443 |
+
+Username and password are percent-encoded with `quote(..., safe='')`. The path is quoted with
+`safe='/'`. A synthetic loopback RTSP Basic `ANNOUNCE` round trip using a password containing
+`@ : / ? # % + &` and a space passed. No credential is written to source, logs, screenshots, or
+documentation.
+
+### 6.2 Today's offline widgets
+
+The workspace had no RTSP or MQTT password in the environment, no `.env` or `.env.local`, no
+publisher, FFmpeg, cloudflared, or tunnel process, and no listener on 18554 or 18555. The local
+dashboard therefore showed `LOCAL MODE`. No remote publish was attempted, so the Factory-AIoT
+**Camera is offline** message cannot be attributed to authentication or publishing from this state.
+Verifying the hosted widgets requires the operator's credentials and access to the external player or
+server logs.
+
+### 6.3 Failure classes
+
+| Class | Signal |
+| --- | --- |
+| Local mode | `status: local recognition`, no remote publisher; offline widgets are expected |
+| Authentication failure | `ANNOUNCE 401 Unauthorized` or a publisher error mentioning 401 |
+| Publishing failure | `publish_error`, stalled encoder frame counter, rising queue drops, or a tunnel exit |
+| Playback failure | Advancing publisher and encoder but a widget or browser that cannot decode |
+
+The prior 401 on December 8 recovered without a code change and its root cause remains unconfirmed.
+Today's evidence does not show an authentication relapse.
+
+### 6.4 Endurance correlation
+
+The reported failure after about 21 minutes 40 seconds matches the December 8 30-minute run:
+
+- Start 15:19:15 ICT; publishing averaged 23.99 FPS until 15:40:55 ICT.
+- After 21m40s, the remainder averaged 6.74 FPS.
+- Local capture stayed near 24 FPS; the dashboard still showed `STREAM ONLINE`.
+- 8,637 frames were dropped in the queue feeding FFmpeg; no new 401 appeared.
+
+This is a throughput/backpressure failure between capture and the encoder, not an authentication
+failure. The precise bottleneck remains unresolved.
+
+---
+
+## 7. GitHub README rendering verification
+
+- The repository is private, so an unauthenticated fetch returns 404 by design.
+- Authenticated `gh api repos/NAK-Kiet/GodEye-AI/readme -H "Accept: application/vnd.github.html+json"`
+  rendered the README with
+  `<img src="docs/architecture.svg" alt="GODEYE AI system architecture" ...>` and no Mermaid error.
+- The contents API confirms both assets on `main`: `docs/architecture.svg` (12,280 bytes) and
+  `docs/architecture.png` (279,204 bytes).
+- Local validation: the SVG parses as XML with 80 text nodes, the PNG is 2560x1600, and both render
+  correctly with Chrome at 2x.
+- The SVG is self-contained with its own background, so it does not depend on GitHub light or dark
+  theme colors.
+
+---
+
+## 8. Regression results
+
+| Check | Result |
+| --- | --- |
+| `python -B -m unittest discover` | 36 tests, OK, 2.5 s |
+| `python -m py_compile vision.py dashboard.py test_skywatch.py` | Passed |
+| `node --check web/app.js` | Passed |
+| `node --check web/radar.js` | Passed |
+| Headless Chrome seven-width, bench, radar, replay, standby, startup | Passed |
+| `git diff --check` | Passed |
+
+The UI checks used an isolated loopback fixture with synthetic camera frames and event history. The
+physical webcam and hosted Factory-AIoT playback were outside this run.
+
+---
+
+## 9. Modified files and proposed commits
+
+Modified or added:
+
+| File | Change |
+| --- | --- |
+| `README.md` | Static architecture image, December 9 measurement note, repository layout |
+| `VALIDATION.md` | December 9 maintenance, evaluation, live snapshot, and connectivity record |
+| `web/index.html` | `PUBLISHING` label, external-player note, `LOCKED` clarification |
+| `docs/architecture.svg` | New static architecture diagram |
+| `docs/architecture.png` | New PNG fallback |
+| `docs/screenshots/dashboard-desktop.png` | Regenerated |
+| `docs/screenshots/dashboard-mobile.png` | Regenerated |
+| `docs/screenshots/radar-simulated.png` | Regenerated |
+| `docs/screenshots/hud-render-check.png` | Regenerated |
+| `docs/reports/2026-12-09-engineering-maintenance.md` | This report |
+
+Proposed commit sequence:
+
+1. `9372ccf` - Fix README architecture rendering and clarify local publishing status (already pushed).
+2. `docs: record December 9 offline evaluation and tighten locked-status wording` - dashboard wording,
+   refreshed captures, validation record, and this report.
+
+No Python, JavaScript runtime logic, firmware, MQTT, or dependency file is in the change set.
+
+---
+
+## 10. Remaining issues
+
+- Live recognition accuracy, sustained latency, and false-lock rate remain unverified. The saved
+  snapshots show real false locks on background and hair.
+- The exported model still fires on airplanes, birds, frisbees, and kites; 1.74% is the clean COCO
+  image rate at 0.25, but the video-level lock rate is unknown.
+- Remote webcam endurance fails after roughly 21 minutes. The queue/encoder bottleneck is unresolved.
+- The December 8 RTSP `401` root cause remains unconfirmed.
+- Today's Factory-AIoT **Camera is offline** state cannot be diagnosed without the operator's
+  credentials and external server or player logs.
+- The Mermaid parser incompatibility was not confirmed; the static SVG removes the dependency.
+- Dataset licensing and flight-level independence remain open.
+- The 414 model-mined hard negatives were excluded from today's clean rate and still need a separate
+  selection-biased review.
