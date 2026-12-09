@@ -1,0 +1,29 @@
+{
+  "train": {
+    "images": 0,
+    "labels": 0,
+    "boxes": 0,
+    "empty_labels": 0,
+    "invalid": 0,
+    "invalid_examples": [],
+    "images_without_label": 0
+  },
+  "val": {
+    "images": 0,
+    "labels": 0,
+    "boxes": 0,
+    "empty_labels": 0,
+    "invalid": 0,
+    "invalid_examples": [],
+    "images_without_label": 0
+  },
+  "test": {
+    "images": 21660,
+    "labels": 21660,
+    "boxes": 22464,
+    "empty_labels": 0,
+    "invalid": 0,
+    "invalid_examples": [],
+    "images_without_label": 0
+  }
+}
