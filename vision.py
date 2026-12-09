@@ -122,6 +122,11 @@ HORIZONTAL_FOV = max(1.0, float(os.environ.get("SKYWATCH_HFOV_DEG", "70")))
 # Monocular range is an estimate: it assumes the drone is a known width facing the camera.
 # Treat the value as a hint for operators, not a rangefinder measurement.
 DRONE_WIDTH_M = max(0.05, float(os.environ.get("SKYWATCH_DRONE_WIDTH_M", "0.35")))
+# Defense/operator cue thresholds (heuristic only; tune from measured field runs).
+THREAT_MEDIUM = max(0.0, float(os.environ.get("SKYWATCH_THREAT_MEDIUM", "2.2")))
+THREAT_HIGH = max(THREAT_MEDIUM, float(os.environ.get("SKYWATCH_THREAT_HIGH", "3.8")))
+THREAT_CRITICAL = max(THREAT_HIGH, float(os.environ.get("SKYWATCH_THREAT_CRITICAL", "5.5")))
+ALERT_COOLDOWN = max(0.0, float(os.environ.get("SKYWATCH_ALERT_COOLDOWN", "2.0")))
 
 
 @dataclass(frozen=True)
@@ -296,11 +301,11 @@ def assess_threat(report):
     if locked:
         score += 0.75
     level = "LOW"
-    if score >= 5.5:
+    if score >= THREAT_CRITICAL:
         level = "CRITICAL"
-    elif score >= 3.8:
+    elif score >= THREAT_HIGH:
         level = "HIGH"
-    elif score >= 2.2:
+    elif score >= THREAT_MEDIUM:
         level = "MEDIUM"
     return {"threat_score": round(score, 2), "threat_level": level,
             "approaching": closing > 0.002}
@@ -484,7 +489,8 @@ class DroneDetector:
         """
         height, width = frame.shape[:2]
         crops = []
-        for roi in rois:
+        ordered = sorted(list(rois), key=lambda roi: 0 if getattr(roi, "source", None) == "track" else 1)
+        for roi in ordered:
             box = roi.box if hasattr(roi, "box") else roi
             source = getattr(roi, "source", None)
             x, y, box_width, box_height = box

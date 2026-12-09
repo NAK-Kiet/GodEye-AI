@@ -17,7 +17,7 @@ import paho.mqtt.client as mqtt
 from dashboard import Bridge, handler_for
 from skywatch_config import DEVICE_TOPIC, RELAY_COMMAND, RELAY_STATE, SENSOR_TOPIC
 from vision import (Detection, DroneDetector, DroneSwarmTracker, DroneTracker, MotionDetector,
-                    annotate, decode, estimate_camera_shift, fuse_boxes, grow_box,
+                    annotate, assess_threat, decode, estimate_camera_shift, fuse_boxes, grow_box,
                     model_input_size)
 
 BOOT = "0123456789abcdef"
@@ -655,6 +655,74 @@ class VisionTests(unittest.TestCase):
             self.assertEqual(history[-1]["event"], "unlock")
             for clip in recorder.clips:
                 clip.join(2)
+
+    def test_assess_threat_levels_and_approaching(self):
+        low = assess_threat({"confidence": .3, "size_frac": .001, "range_m": 60,
+                             "closing_rate": 0.0, "locked": False})
+        self.assertEqual(low["threat_level"], "LOW")
+        self.assertFalse(low["approaching"])
+        medium = assess_threat({"confidence": .75, "size_frac": .01, "range_m": 15,
+                                "closing_rate": 0.0, "locked": True})
+        self.assertIn(medium["threat_level"], {"MEDIUM", "HIGH", "CRITICAL"})
+        critical = assess_threat({"confidence": .95, "size_frac": .05, "range_m": 3,
+                                  "closing_rate": .02, "locked": True})
+        self.assertEqual(critical["threat_level"], "CRITICAL")
+        self.assertTrue(critical["approaching"])
+        self.assertGreater(critical["threat_score"], medium["threat_score"])
+
+    def test_tracker_predicted_box_and_motion_state(self):
+        tracker = DroneTracker(confirm_hits=1, motion_min=0, warmup_frames=0)
+        patch = np.random.default_rng(5).integers(0, 255, (40, 40, 3), dtype=np.uint8)
+        x, y = 40, 50
+        frame = np.zeros((200, 300, 3), dtype=np.uint8)
+        frame[y:y+40, x:x+40] = patch
+        tracker.update(frame, [Detection((x, y, 40, 40), "DRONE", .9)], 0.0)
+        for index in range(1, 5):
+            x += 6
+            frame = np.zeros((200, 300, 3), dtype=np.uint8)
+            frame[y:y+40, x:x+40] = patch
+            tracker.update(frame, [], index*.1)
+        predicted = tracker.predicted_box(.5)
+        self.assertIsNotNone(predicted)
+        self.assertGreater(predicted[0], 50)
+        state = tracker.state(.5)
+        self.assertTrue(state["visible"])
+        self.assertIn("predicted_box", state)
+        self.assertIn("closing_rate", state)
+        self.assertIn("last_seen_age_s", state)
+
+    def test_swarm_prioritizes_higher_threat_track(self):
+        swarm = DroneSwarmTracker(confirm_hits=1, motion_min=0, warmup_frames=0)
+        frame = np.zeros((300, 500, 3), dtype=np.uint8)
+        far = Detection((20, 120, 30, 20), "DRONE", .70)
+        near = Detection((300, 90, 120, 90), "DRONE", .90)
+        swarm.update(frame, [far, near], 0.0)
+        state = swarm.state(0.0)
+        self.assertTrue(state["visible"])
+        self.assertEqual(len(state["drones"]), 2)
+        self.assertEqual(state["drones"][0]["id"], state["id"])
+        self.assertGreaterEqual(state["drones"][0]["threat_score"], state["drones"][1]["threat_score"])
+        self.assertIn(state["threat_level"], {"LOW", "MEDIUM", "HIGH", "CRITICAL"})
+
+    def test_swarm_does_not_spawn_duplicate_for_same_target(self):
+        swarm = DroneSwarmTracker(confirm_hits=1, motion_min=0, warmup_frames=0)
+        frame = np.zeros((240, 360, 3), dtype=np.uint8)
+        det = Detection((100, 90, 60, 50), "DRONE", .90)
+        swarm.update(frame, [det], 0.0)
+        swarm.update(frame, [Detection((104, 92, 60, 50), "DRONE", .88),
+                             Detection((106, 94, 60, 50), "DRONE", .87)], 0.1)
+        state = swarm.state(0.1)
+        self.assertEqual(len(state["drones"]), 1)
+
+    def test_track_roi_crops_are_prioritized(self):
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        motion = Detection((600, 300, 80, 60), "MOTION", .34, "motion")
+        track = Detection((100, 100, 60, 50), "DRONE", .80, "track")
+        crops = DroneDetector._crops(frame, [motion, track])
+        self.assertGreaterEqual(len(crops), 2)
+        x0, y0, _, _ = crops[0]
+        self.assertLess(x0, 300)
+        self.assertLess(y0, 300)
 
     def test_motion_detector_finds_moving_blob(self):
         detector = MotionDetector()

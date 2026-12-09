@@ -50,12 +50,14 @@ class DetectionRecorder:
     history keeps the folder from growing without limit.
     """
 
-    def __init__(self, directory=DETECTIONS):
+    def __init__(self, directory=DETECTIONS, alert_cooldown=2.0):
         self.directory = directory
         self.directory.mkdir(parents=True, exist_ok=True)
         self.buffer = deque(maxlen=CLIP_FPS*CLIP_SECONDS)
         self.last_add = 0.0
         self.locked = set()
+        self.alerted_at = {}
+        self.alert_cooldown = max(0.0, float(alert_cooldown))
         self.recent = deque(maxlen=8)
         self.last_prune = 0.0
         self.clips = []
@@ -113,6 +115,9 @@ class DetectionRecorder:
                       "id": identifier, "confidence": drone.get("confidence"),
                       "box": drone.get("box"), "bearing_deg": drone.get("bearing_deg"),
                       "size_frac": drone.get("size_frac"), "range_m": drone.get("range_m"),
+                      "threat_level": drone.get("threat_level"),
+                      "threat_score": drone.get("threat_score"),
+                      "approaching": bool(drone.get("approaching")),
                       "snapshot": f"{stem}.jpg", "clip": f"{stem}.mp4"}
             try:
                 cv2.imwrite(str(self.directory / record["snapshot"]), frame)
@@ -131,7 +136,16 @@ class DetectionRecorder:
             saved = True
             camera.log("DRONE", f"Locked drone #{identifier} "
                                 f"({(drone.get('confidence') or 0)*100:.0f}%) "
-                                f"bearing {drone.get('bearing_deg')} deg")
+                                f"bearing {drone.get('bearing_deg')} deg "
+                                f"threat {str(drone.get('threat_level') or 'LOW').upper()}")
+            threat = str(drone.get("threat_level") or "").upper()
+            if threat in {"HIGH", "CRITICAL"}:
+                last = self.alerted_at.get(identifier, 0.0)
+                if now - last >= self.alert_cooldown:
+                    self.alerted_at[identifier] = now
+                    camera.log("ALERT", f"High-threat drone #{identifier} {threat} "
+                                        f"score {drone.get('threat_score')} "
+                                        f"range {drone.get('range_m')}m approaching={bool(drone.get('approaching'))}")
         for identifier in self.locked-active:
             self.locked.discard(identifier)
             self._history({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
