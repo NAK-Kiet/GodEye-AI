@@ -13,7 +13,8 @@
   <a href="#architecture">Architecture</a> ·
   <a href="#measured-results">Measured results</a> ·
   <a href="#getting-started">Getting started</a> ·
-  <a href="VALIDATION.md">Validation record</a>
+  <a href="VALIDATION.md">Validation record</a> ·
+  <a href="docs/reports/2026-12-08-daily-engineering-report.md">Engineering report</a>
 </p>
 
 ## Overview
@@ -180,6 +181,7 @@ SkyWatch-AI/
 ├── training/                      Dataset, evaluation, and export tooling
 ├── firmware/                      ESP32 firmware and bench documentation
 ├── docs/screenshots/              Watermarked interface captures
+├── docs/reports/                  Dated engineering reports
 ├── models/ / runtime/             Local model artifacts and run evidence
 ├── test_skywatch.py                Offline regression suite
 ├── test_annotated_rtsp.py          Loopback RTSP check
