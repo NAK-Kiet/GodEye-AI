@@ -32,7 +32,8 @@ class Bridge:
         self.subscribed = False
         self.relay_topics = False
         self.vision_status = None
-        self.last_lock_key = None
+        self.vision_snapshot = {"status": "idle"}
+        self.recent_recognition_keys = deque(maxlen=64)
         self.sensor = self.device = self.relay = self.pending = self.last_command = None
         self.client = None
 
@@ -172,29 +173,40 @@ class Bridge:
             self.event(f"Manual relay {desired.upper()} requested")
             return True, request
 
-    def snapshot(self):
-        try:
-            vision = json.loads((RUNTIME / "vision.json").read_text(encoding="utf-8"))
-            if time.time()-vision["updated"] > 5 and vision["status"] != "stopped":
-                vision = {"status": "stale"}
-        except (OSError, ValueError, KeyError, TypeError):
-            vision = {"status": "idle"}
-        history = vision.get("detection_history") if isinstance(vision, dict) else None
+    def read_vision(self):
+        for attempt in range(3):
+            try:
+                data = json.loads((RUNTIME / "vision.json").read_text(encoding="utf-8"))
+                if (isinstance(data, dict) and isinstance(data.get("status"), str)
+                        and type(data.get("updated")) in (int, float)
+                        and math.isfinite(data["updated"])):
+                    self.vision_snapshot = data
+                break
+            except (PermissionError, FileNotFoundError):
+                if attempt < 2:
+                    time.sleep(0.01)
+            except (OSError, ValueError):
+                break
+        vision = self.vision_snapshot
+        if vision["status"] not in ("idle", "stopped") and time.time()-vision["updated"] > 5:
+            return {**vision, "status": "stale"}
+        return vision
+
+    def record_recognition_events(self, history):
         if isinstance(history, list):
             for record in history:
                 if not isinstance(record, dict) or record.get("event") != "lock":
                     continue
                 key = (record.get("at"), record.get("id"))
-                if key == self.last_lock_key:
+                if key in self.recent_recognition_keys:
                     continue
-                self.last_lock_key = key
-                detail = f"DRONE #{record.get('id')} locked"
-                if isinstance(record.get("bearing_deg"), (int, float)):
-                    detail += f" at {record['bearing_deg']:.0f} deg"
-                if isinstance(record.get("range_m"), (int, float)):
-                    detail += f", ~{record['range_m']:.0f} m"
-                self.event(detail)
+                self.recent_recognition_keys.append(key)
+                self.event(f"Recognition event recorded for drone #{record.get('id')}")
+
+    def snapshot(self):
         with self.lock:
+            vision = self.read_vision()
+            self.record_recognition_events(vision.get("detection_history"))
             now = time.monotonic()
             self.update_freshness(now)
             if vision["status"] != self.vision_status:
@@ -222,7 +234,7 @@ def handler_for(bridge):
             port = self.server.server_port
             return self.headers.get("Host") in (f"127.0.0.1:{port}", f"localhost:{port}")
 
-        def send(self, status, data, kind="application/json"):
+        def send(self, status, data, kind="application/json", headers=()):
             if not isinstance(data, bytes):
                 data = json.dumps(data, allow_nan=False).encode()
             self.send_response(status)
@@ -231,11 +243,30 @@ def handler_for(bridge):
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'")
+            for name, value in headers:
+                self.send_header(name, value)
             self.end_headers()
             try:
                 self.wfile.write(data)
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
+
+        def send_replay(self, data):
+            headers = [("Accept-Ranges", "bytes")]
+            requested = self.headers.get("Range", "")
+            match = re.fullmatch(r"bytes=(\d{1,18})?-(\d{1,18})?", requested)
+            if not match or not any(match.groups()):
+                self.send(200, data, "video/mp4", headers)
+                return
+            first, last = match.groups()
+            size = len(data)
+            start = int(first) if first else max(size-int(last), 0)
+            end = min(int(last), size-1) if first and last else size-1
+            if start > end:
+                self.send(416, b"", "video/mp4", headers + [("Content-Range", f"bytes */{size}")])
+                return
+            headers.append(("Content-Range", f"bytes {start}-{end}/{size}"))
+            self.send(206, data[start:end+1], "video/mp4", headers)
 
         def do_GET(self):
             path = self.path.partition("?")[0]
@@ -270,7 +301,15 @@ def handler_for(bridge):
                                   else "image/jpeg")
             elif path in ASSETS:
                 name, kind = ASSETS[path]
-                self.send(200, (ROOT / "web" / name).read_bytes(), kind)
+                try:
+                    data = (ROOT / "web" / name).read_bytes()
+                except OSError:
+                    self.send(404, {"error": "Asset unavailable"})
+                else:
+                    if kind == "video/mp4":
+                        self.send_replay(data)
+                    else:
+                        self.send(200, data, kind)
             else:
                 self.send(404, {"error": "Unknown route"})
 

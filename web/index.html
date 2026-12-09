@@ -48,11 +48,11 @@
 
     <section class="card detection-history">
       <div class="section-head">
-        <div><span class="eyebrow">VERIFIED LOCKS</span><h2>RECOGNITION HISTORY</h2></div>
+        <h2>RECOGNITION EVENTS</h2>
         <span class="badge local">LOCAL</span>
       </div>
-      <p class="note">Lock events from the live camera. Confidence values are model outputs and should be verified before action.</p>
-      <p id="detections-empty" class="empty">No drone locks recorded yet</p>
+      <p class="note">Recent live-camera recognitions. Confidence and estimated range or bearing are unverified model outputs.</p>
+      <p id="detections-empty" class="empty">No recognition events recorded yet</p>
       <ol id="detections"></ol>
     </section>
 
@@ -62,11 +62,16 @@
         <span class="badge simulated">SIMULATION</span>
       </div>
       <div class="replay-view">
-        <div class="replay-frame">
-          <video id="flight-replay" controls controlslist="nofullscreen" disablepictureinpicture playsinline loop preload="metadata" src="/media/ingenuity.mp4"></video>
-          <span id="flight-box" aria-hidden="true" hidden></span>
+        <p id="replay-state" class="replay-state" role="status">Loading replay&hellip;</p>
+        <div id="replay-frame" class="replay-frame" hidden>
+          <video id="flight-replay" controls controlslist="nofullscreen" disablepictureinpicture playsinline loop preload="auto" src="/media/ingenuity.mp4"></video>
+          <div class="replay-annotation" aria-hidden="true">
+            <span id="flight-box" hidden></span>
+          </div>
         </div>
-        <span class="replay-overlay">ILLUSTRATIVE OVERLAY &bull; LIVE DETECTION OFF</span>
+      </div>
+      <div class="replay-caption">
+        <span>Illustrative overlay</span>
         <span class="simulation-lock" aria-label="Simulation lock badge">
           <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></svg>
           DRONE #01 <i>|</i> LOCKED <i>|</i> SIMULATION
@@ -77,7 +82,7 @@
 
     <section class="card radar">
       <div class="section-head">
-        <div><span class="eyebrow">SIMULATED</span><h2>SIMULATED RADAR</h2></div>
+        <h2>SIMULATED RADAR</h2>
         <span class="badge simulated">SIMULATION</span>
       </div>
       <canvas id="radar" width="400" height="400" aria-label="Simulated radar with range rings, angle markings, a sweeping beam and three demonstration markers"></canvas>
@@ -85,6 +90,7 @@
         <label>Range <select id="range"><option value="100">100 m</option><option value="200" selected>200 m</option><option value="400">400 m</option></select></label>
         <button id="scan" type="button">Pause scan</button>
       </div>
+      <p class="radar-note">Demonstration sweep and markers are simulated. They are not linked to live recognition.</p>
     </section>
 
     <details class="card bench-hardware" data-bench hidden>

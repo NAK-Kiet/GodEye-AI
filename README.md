@@ -41,7 +41,7 @@ GODEYE AI is a research project for evaluating drone recognition and observing v
   </tr>
 </table>
 
-The desktop layout places the camera and recognition events side by side. Narrow screens use a single column. Both share the GODEYE AI wordmark, navy and cyan palette, and compact HUD readouts. Replay loading and buffering states keep native video controls clear, and HTTP byte-range responses support seeking. The illustrative **LOCKED** badge remains inside the labeled simulation area.
+The desktop layout places the camera and recognition events side by side. Narrow screens use a single column. Both share the GODEYE AI wordmark, navy and cyan palette, and compact HUD readouts. HUD telemetry uses locally installed Consolas and Segoe UI faces when available, with an OpenCV vector-font fallback. Replay loading and buffering states keep native video controls clear, and HTTP byte-range responses support seeking. The illustrative **LOCKED** badge remains inside the labeled simulation area, and the radar caption states that its sweep and markers are unlinked from live recognition.
 
 The screenshots are marked **SIMULATION PREVIEW** and include synthetic examples. The dashboard captures also show prerecorded Ingenuity footage. [HUD states](docs/screenshots/hud-render-check.png)
 

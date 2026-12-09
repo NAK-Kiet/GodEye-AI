@@ -1,12 +1,19 @@
 """Drone-only YOLO inference, tracking, and the GODEYE AI camera HUD."""
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 import math
 import os
+from pathlib import Path
 import re
 
 import cv2
 import numpy as np
+
+try:  # Optional: smooth FreeType text for the HUD. OpenCV remains the fallback.
+    from PIL import Image, ImageDraw, ImageFont
+except ImportError:  # pragma: no cover - exercised only on minimal installs
+    Image = ImageDraw = ImageFont = None
 
 
 MODEL_SIZE = 480
@@ -86,6 +93,15 @@ HUD_RAISED = (33, 22, 13)
 HUD_TEXT = (240, 232, 226)
 HUD_MUTED = (184, 163, 148)
 HUD_FONT = cv2.FONT_HERSHEY_DUPLEX
+# The dashboard uses Inter/Segoe UI for headings and JetBrains Mono/Consolas for
+# telemetry. The HUD mirrors that split with locally installed fonts when Pillow can
+# load them, and falls back to the original OpenCV vector font otherwise.
+HUD_FONT_NAMES = {
+    ("sans", False): ("Inter-Regular.ttf", "segoeui.ttf", "arial.ttf", "DejaVuSans.ttf"),
+    ("sans", True): ("Inter-Bold.ttf", "seguisb.ttf", "segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"),
+    ("mono", False): ("JetBrainsMono-Regular.ttf", "CascadiaMono.ttf", "consola.ttf", "DejaVuSansMono.ttf"),
+    ("mono", True): ("JetBrainsMono-Bold.ttf", "CascadiaMono-Bold.ttf", "consolab.ttf", "DejaVuSansMono-Bold.ttf"),
+}
 LABEL = "DRONE"
 MOTION_LABEL = "MOTION"
 TRACK_WARMUP_FRAMES = max(0, int(os.environ.get("SKYWATCH_TRACK_WARMUP_FRAMES", "8")))
@@ -1073,13 +1089,109 @@ class DroneSwarmTracker:
                 "source": None, "drones": []}
 
 
-def _hud_text(frame, text, x, baseline, scale, color, thickness=1):
-    cv2.putText(frame, text, (int(x), int(baseline)), HUD_FONT, scale, color,
-                thickness, cv2.LINE_AA)
+def _hud_font_directories():
+    windows = os.environ.get("WINDIR")
+    local = os.environ.get("LOCALAPPDATA")
+    return [
+        *( [Path(windows) / "Fonts"] if windows else [] ),
+        *( [Path(local) / "Microsoft" / "Windows" / "Fonts"] if local else [] ),
+        Path.home() / ".local" / "share" / "fonts",
+        Path("/usr/share/fonts/truetype/dejavu"),
+        Path("/usr/share/fonts"),
+    ]
 
 
-def _hud_width(text, scale, thickness=1):
-    return cv2.getTextSize(text, HUD_FONT, scale, thickness)[0][0]
+@lru_cache(maxsize=16)
+def _hud_font_path(family, bold):
+    for directory in _hud_font_directories():
+        for name in HUD_FONT_NAMES.get((family, bold), ()):
+            path = directory / name
+            if path.is_file():
+                return str(path)
+    return None
+
+
+@lru_cache(maxsize=64)
+def _hud_font(size, family, bold):
+    if ImageFont is None:
+        return None
+    path = _hud_font_path(family, bold)
+    if not path:
+        return None
+    try:
+        return ImageFont.truetype(path, size)
+    except OSError:
+        return None
+
+
+def _hud_font_size(scale):
+    return max(9, int(round(scale * 32)))
+
+
+def hud_font_description():
+    """Return the loaded HUD typeface family for validation reports."""
+    path = _hud_font_path("mono", False)
+    return Path(path).stem if path else "FONT_HERSHEY_DUPLEX"
+
+
+def _hud_text_metrics(text, scale, thickness=1, family="mono", bold=False):
+    """Return (width, ascent, descent) for the same font used by _hud_text."""
+    size = _hud_font_size(scale)
+    font = _hud_font(size, family, bold)
+    if font is not None:
+        bbox = font.getbbox(text, anchor="ls")
+        return (max(1, math.ceil(bbox[2]-bbox[0])),
+                max(1, math.ceil(-bbox[1])),
+                max(1, math.ceil(bbox[3])))
+    (text_width, text_height), baseline = cv2.getTextSize(
+        text, HUD_FONT, scale, thickness)
+    return text_width, text_height, max(1, baseline)
+
+
+@lru_cache(maxsize=512)
+def _hud_text_image(text, size, family, bold, color):
+    font = _hud_font(size, family, bold)
+    if font is None:
+        return None
+    bbox = font.getbbox(text, anchor="ls")
+    x0, y0, x1, y1 = bbox
+    width = max(1, math.ceil(x1-x0))
+    height = max(1, math.ceil(y1-y0))
+    pad = 2
+    image = Image.new("RGBA", (width + pad*2, height + pad*2), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    draw.text((pad-x0, pad-y0), text, font=font,
+              fill=(color[2], color[1], color[0], 255), anchor="ls")
+    return np.asarray(image), x0, y0, pad
+
+
+def _hud_text(frame, text, x, baseline, scale, color, thickness=1,
+              family="mono", bold=False):
+    rendered = _hud_text_image(text, _hud_font_size(scale), family, bold,
+                               tuple(color))
+    if rendered is None:
+        cv2.putText(frame, text, (int(x), int(baseline)), HUD_FONT, scale, color,
+                    thickness, cv2.LINE_AA)
+        return
+    image, x0, y0, pad = rendered
+    left = int(round(x)) + x0 - pad
+    top = int(round(baseline)) + y0 - pad
+    height, width = image.shape[:2]
+    first_x, first_y = max(0, left), max(0, top)
+    last_x = min(frame.shape[1], left + width)
+    last_y = min(frame.shape[0], top + height)
+    if last_x <= first_x or last_y <= first_y:
+        return
+    source = image[first_y-top:last_y-top, first_x-left:last_x-left]
+    alpha = source[:, :, 3:4].astype(np.float32) / 255.0
+    bgr = source[:, :, 2::-1].astype(np.float32)
+    region = frame[first_y:last_y, first_x:last_x].astype(np.float32)
+    frame[first_y:last_y, first_x:last_x] = (
+        region * (1.0 - alpha) + bgr * alpha).astype(np.uint8)
+
+
+def _hud_width(text, scale, thickness=1, family="mono", bold=False):
+    return _hud_text_metrics(text, scale, thickness, family, bold)[0]
 
 
 def _stream_status(stream):
@@ -1107,9 +1219,11 @@ def annotate(frame, detections, fps, stream="LOCAL", ai_ready=True, locked=False
         identifier = f" #{int(detection.track):02d}" if detection.track else ""
         text = f"{detection.label.upper()}{identifier}  {status}  {detection.confidence:.0%}"
         scale, thickness, padding = .46, 1, 7
-        text_width, text_height = cv2.getTextSize(text, HUD_FONT, scale, thickness)[0]
-        label_width = text_width+padding*2
-        label_height = text_height+padding*2
+        text_width, ascent, descent = _hud_text_metrics(
+            text, scale, thickness, "mono", True)
+        text_height = ascent + descent
+        label_width = text_width + padding*2
+        label_height = text_height + padding*2
         label_x = max(0, min(int(x), frame.shape[1]-label_width))
         label_y = int(y)-label_height-3
         if label_y < HUD_HEIGHT+3:
@@ -1118,43 +1232,59 @@ def annotate(frame, detections, fps, stream="LOCAL", ai_ready=True, locked=False
                       (label_x+label_width, label_y+label_height), HUD_PANEL, -1)
         cv2.rectangle(frame, (label_x, label_y),
                       (label_x+label_width, label_y+label_height), accent, 1)
-        _hud_text(frame, text, label_x+padding, label_y+padding+text_height,
-                  scale, accent, thickness)
+        _hud_text(frame, text, label_x+padding, label_y+padding+ascent,
+                  scale, accent, thickness, family="mono", bold=True)
     utc = datetime.now(timezone.utc)
     width = frame.shape[1]
     cv2.rectangle(frame, (0, 0), (width, HUD_HEIGHT), HUD_PANEL, -1)
     cv2.line(frame, (0, HUD_HEIGHT-2), (width, HUD_HEIGHT-2), HUD_CYAN, 1)
     cv2.line(frame, (0, HUD_HEIGHT-1), (width, HUD_HEIGHT-1), HUD_RAISED, 1)
 
-    compact = width < 760
-    _hud_text(frame, "GODEYE AI", 16, 31, .66, HUD_CYAN, 2)
-    _hud_text(frame, "AI VISION RESEARCH", 17, 52, .36, HUD_MUTED, 1)
+    compact = width < 800
+    brand_scale = .78 if width >= 320 else .58
+    _hud_text(frame, "GODEYE AI", 16, 31, brand_scale, HUD_CYAN, 2,
+              family="sans", bold=True)
+    _hud_text(frame, "AI VISION RESEARCH", 17, 55, .41, HUD_MUTED, 1,
+              family="mono")
 
-    camera_x = 236 if not compact else 196
-    _hud_text(frame, "CAM-01", camera_x, 29, .46, HUD_TEXT, 1)
-    _hud_text(frame, "CAMERA ONLINE", camera_x+_hud_width("CAM-01", .46)+10, 29,
-              .36, HUD_MUTED, 1)
-    _hud_text(frame, f"{width} x {frame.shape[0]}", camera_x, 52, .40, HUD_TEXT, 1)
-    _hud_text(frame, f"{fps:.1f} FPS", camera_x+_hud_width(f"{width} x {frame.shape[0]}", .40)+12,
-              52, .40, HUD_MUTED, 1)
+    camera_x = 236 if not compact else 188
+    if width >= 520:
+        _hud_text(frame, "CAM-01", camera_x, 29, .56, HUD_TEXT, 1,
+                  family="mono", bold=True)
+        _hud_text(frame, "ONLINE",
+                  camera_x+_hud_width("CAM-01", .56, family="mono", bold=True)+12,
+                  29, .43, HUD_MUTED, 1, family="mono")
+        resolution = f"{width} x {frame.shape[0]}"
+        _hud_text(frame, resolution, camera_x, 55, .46, HUD_TEXT, 1,
+                  family="mono", bold=True)
+        _hud_text(frame, f"{fps:.1f} FPS",
+                  camera_x+_hud_width(resolution, .46, family="mono", bold=True)+14,
+                  55, .46, HUD_MUTED, 1, family="mono")
 
     if not compact:
         stream_text, stream_color = _stream_status(stream)
         stream_x = max(width-550, camera_x+230)
-        _hud_text(frame, "STREAM", stream_x, 29, .34, HUD_MUTED, 1)
-        _hud_text(frame, stream_text, stream_x+_hud_width("STREAM", .34)+9, 29,
-                  .46, stream_color, 1)
+        label_scale = .42
+        value_x = stream_x + _hud_width("AI VISION", label_scale, family="mono") + 12
+        _hud_text(frame, "STREAM", stream_x, 29, label_scale, HUD_MUTED, 1,
+                  family="mono")
+        _hud_text(frame, stream_text, value_x, 29, .50, stream_color, 1,
+                  family="mono", bold=True)
         recognition, recognition_color = (
             ("STANDBY", HUD_MUTED) if ai_ready is None else
             ("ACTIVE", HUD_SUCCESS) if ai_ready else ("STARTING", HUD_WARNING))
-        _hud_text(frame, "AI VISION", stream_x, 52, .34, HUD_MUTED, 1)
-        _hud_text(frame, recognition, stream_x+_hud_width("AI VISION", .34)+9, 52,
-                  .40, recognition_color, 1)
+        _hud_text(frame, "AI VISION", stream_x, 55, label_scale, HUD_MUTED, 1,
+                  family="mono")
+        _hud_text(frame, recognition, value_x, 55, .50, recognition_color, 1,
+                  family="mono", bold=True)
 
-    time_text = utc.strftime("%H:%M:%S UTC")
-    time_x = width-_hud_width(time_text, .58)-16
-    _hud_text(frame, time_text, time_x, 29, .58, HUD_TEXT, 1)
-    date_text = utc.strftime("%Y-%m-%d")
-    date_x = width-_hud_width(date_text, .40)-16
-    _hud_text(frame, date_text, date_x, 52, .40, HUD_MUTED, 1)
+    if width >= 320:
+        time_text = utc.strftime("%H:%M:%S UTC")
+        time_x = width-_hud_width(time_text, .58, family="mono", bold=True)-16
+        _hud_text(frame, time_text, time_x, 29, .58, HUD_TEXT, 1,
+                  family="mono", bold=True)
+        date_text = utc.strftime("%Y-%m-%d")
+        date_x = width-_hud_width(date_text, .46, family="mono")-16
+        _hud_text(frame, date_text, date_x, 55, .46, HUD_MUTED, 1,
+                  family="mono")
     return frame

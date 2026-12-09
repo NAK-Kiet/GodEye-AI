@@ -26,6 +26,10 @@ function padId(value) {
   return String(value ?? "").padStart(2, "0");
 }
 
+const historyTime = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium", timeStyle: "medium", timeZone: "UTC",
+});
+
 function updateClock() {
   const now = new Date();
   byId("utc-clock").textContent = now.toISOString().slice(11, 19);
@@ -49,9 +53,11 @@ function render(status) {
   const recognition = !vision.recognition_enabled ? ["STANDBY", "neutral"]
     : vision.status === "stopped" ? ["OFFLINE", "neutral"]
     : vision.status === "stale" ? ["STALE", "warning"]
-    : previewActive ? ["ACTIVE", "success"] : ["STANDBY", "neutral"];
+    : !previewActive ? ["STANDBY", "neutral"]
+    : vision.inference_ms == null ? ["STARTING", "warning"] : ["ACTIVE", "success"];
   byId("recognition-status").textContent = recognition[0];
   setTone(byId("recognition-status"), recognition[1]);
+  byId("preview-state").textContent = previewActive ? "Waiting for a camera frame" : "Camera preview unavailable";
 
   byId("fps").textContent = previewActive && Number.isFinite(vision.fps)
     ? `${vision.fps.toFixed(1)} FPS` : "—";
@@ -66,34 +72,40 @@ function render(status) {
         ? `DRONE${drone.id ? ` #${padId(drone.id)}` : ""} ${Math.round(drone.confidence * 100)}% · ${drone.locked ? "LOCKED" : "VERIFYING"}${drone.tracking ? " · TRACKING" : ""}`
         : "NONE DETECTED";
   const history = Array.isArray(vision.detection_history) ? vision.detection_history : [];
-  const locks = history.filter((item) => item.event === "lock").slice(-8).reverse();
-  byId("detections").replaceChildren(...locks.map((item) => {
+  const recognitionEvents = history.filter((item) => item?.event === "lock").slice(-8).reverse();
+  byId("detections").replaceChildren(...recognitionEvents.map((item) => {
     const row = document.createElement("li");
     const time = document.createElement("time");
-    time.dateTime = item.at;
-    time.textContent = new Date(item.at).toLocaleTimeString();
+    const recordedAt = new Date(item.at);
+    if (item.at && Number.isFinite(recordedAt.getTime())) {
+      time.dateTime = item.at;
+      time.textContent = historyTime.format(recordedAt) + " UTC";
+    } else {
+      time.textContent = "Time unavailable";
+    }
     const identity = document.createElement(item.snapshot ? "a" : "span");
     identity.className = "detection-id";
     identity.textContent = `DRONE #${padId(item.id)}`;
     if (item.snapshot) {
+      identity.setAttribute("aria-label", `Open recognition snapshot for drone #${padId(item.id)}`);
       identity.href = `/detections/${encodeURIComponent(item.snapshot)}`;
       identity.target = "_blank";
       identity.rel = "noopener";
     }
     const confidence = document.createElement("span");
     confidence.className = "detection-confidence";
-    confidence.textContent = Number.isFinite(item.confidence) ? `${Math.round(item.confidence * 100)}%` : "—";
+    confidence.textContent = Number.isFinite(item.confidence) ? `${Math.round(item.confidence * 100)}% confidence` : "Confidence unavailable";
     const detail = document.createElement("span");
     detail.className = "detection-detail";
     detail.textContent = [
-      Number.isFinite(item.range_m) ? `~${item.range_m.toFixed(0)} m` : "",
-      Number.isFinite(item.bearing_deg) ? `${item.bearing_deg.toFixed(0)}°` : "",
+      Number.isFinite(item.range_m) ? `Est. range ${item.range_m.toFixed(0)} m` : "",
+      Number.isFinite(item.bearing_deg) ? `Est. bearing ${item.bearing_deg.toFixed(0)}°` : "",
     ].filter(Boolean).join(" · ");
     row.append(time, identity, confidence);
     if (detail.textContent) row.append(detail);
     return row;
   }));
-  byId("detections-empty").hidden = locks.length > 0;
+  byId("detections-empty").hidden = recognitionEvents.length > 0;
 
   const stream = vision.publish_error ? ["ERROR", "error"] : {
     publishing: ["ONLINE", "success"], connecting: ["CONNECTING", "warning"],
@@ -110,7 +122,7 @@ function render(status) {
     const time = document.createElement("time");
     time.dateTime = event.timestamp;
     time.textContent = new Date(event.timestamp).toLocaleTimeString();
-    row.append(time, showBench ? event.message : event.message.replace(/^Recognition /, "AI Vision "));
+    row.append(time, showBench ? event.message : event.message.replace(/^Recognition (?!event )/, "AI Vision "));
     return row;
   }));
   byId("events-empty").hidden = events.length > 0;
@@ -141,6 +153,7 @@ async function update() {
     render(await response.json());
   } catch {
     previewActive = false;
+    byId("preview-state").textContent = "Dashboard server unreachable";
     connection("mqtt", false);
     connection("esp32", false);
     for (const button of relayButtons) button.disabled = true;
@@ -218,27 +231,70 @@ refreshPreview();
 
 const replay = byId("flight-replay");
 const flightBox = byId("flight-box");
+const replayFrame = byId("replay-frame");
+const replayState = byId("replay-state");
+
+function setReplayStatus(message) {
+  replayState.textContent = message;
+  replayState.hidden = !message;
+}
+
+let replayLoadTimer = setTimeout(() => {
+  if (replayFrame.hidden && !replay.error) {
+    setReplayStatus("Replay is taking longer than expected. Check that the media file is available.");
+  }
+}, 12000);
+
+function showReplay() {
+  clearTimeout(replayLoadTimer);
+  replayFrame.hidden = false;
+  setReplayStatus("");
+  placeFlightBox(replay.currentTime);
+}
+
+replay.addEventListener("playing", showReplay);
+replay.addEventListener("canplay", showReplay);
+replay.addEventListener("loadeddata", showReplay);
+replay.addEventListener("waiting", () => {
+  if (!replayFrame.hidden) setReplayStatus("Buffering replay…");
+});
+replay.addEventListener("stalled", () => {
+  setReplayStatus(replayFrame.hidden ? "Loading replay…" : "Buffering replay…");
+});
+function showReplayError() {
+  clearTimeout(replayLoadTimer);
+  replayFrame.hidden = true;
+  flightBox.hidden = true;
+  setReplayStatus("Replay unavailable. The media file could not be loaded.");
+}
+replay.addEventListener("error", showReplayError);
 // Hand-placed vertical positions in percent of the prerecorded frame.
 const visiblePasses = [
   [[0, 70], [1.15, 70], [2, 52], [3, 9], [3.25, 0]],
   [[6.65, 0], [7, 12], [8, 60], [9, 71], [10, 71]],
 ];
 function placeFlightBox(seconds) {
+  if (replay.seeking) {
+    flightBox.hidden = true;
+    return;
+  }
   const pass = visiblePasses.find((points) => seconds >= points[0][0] && seconds <= points.at(-1)[0]);
-  flightBox.hidden = !pass;
+  flightBox.hidden = !pass || replayFrame.hidden;
   if (!pass) return;
   const next = pass.findIndex(([time], index) => index > 0 && seconds <= time);
   const [start, top] = pass[next - 1];
   const [end, nextTop] = pass[next];
   flightBox.style.top = `${top + (nextTop - top) * (seconds - start) / (end - start)}%`;
 }
-for (const event of ["loadeddata", "seeked", "timeupdate"]) {
+for (const event of ["seeking", "seeked", "timeupdate"]) {
   replay.addEventListener(event, () => placeFlightBox(replay.currentTime));
 }
 if (replay.requestVideoFrameCallback) {
   const placeOnFrame = (_, frame) => {
-    placeFlightBox(frame.mediaTime);
+    if (!replay.paused) placeFlightBox(frame.mediaTime);
     replay.requestVideoFrameCallback(placeOnFrame);
   };
   replay.requestVideoFrameCallback(placeOnFrame);
 }
+if (replay.error) showReplayError();
+else if (replay.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) showReplay();

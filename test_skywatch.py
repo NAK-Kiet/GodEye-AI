@@ -8,7 +8,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
@@ -23,6 +23,31 @@ from vision import (Detection, DroneDetector, DroneSwarmTracker, DroneTracker, M
 BOOT = "0123456789abcdef"
 SENSOR = {"distance_cm": 42.5, "timestamp_ms": 1796100000000, "sensor_status": "ok"}
 DEVICE = {"boot_id": BOOT, "connectivity_status": "online", "relay_ready": True}
+
+
+class VisionObservabilityTests(unittest.TestCase):
+    def test_transient_read_preserves_status_and_history_without_duplicate_events(self):
+        bridge = Bridge()
+        report = {
+            "updated": 100.0,
+            "status": "local recognition",
+            "detection_history": [{"event": "lock", "at": "t", "id": i} for i in (1, 2)],
+        }
+        with patch("dashboard.time.time", return_value=100.0) as clock, \
+                patch.object(Path, "read_text", side_effect=[
+                    FileNotFoundError, PermissionError, json.dumps(report),
+                    PermissionError, PermissionError, PermissionError,
+                    "{", json.dumps({**report, "status": "stopped"}),
+                ]) as read:
+            self.assertEqual(bridge.snapshot()["vision"], report)
+            self.assertEqual(read.call_count, 3)
+            recovered = bridge.snapshot()
+            self.assertEqual(recovered["vision"], report)
+            self.assertEqual(sum(e["message"].startswith("Recognition event ")
+                                 for e in recovered["events"]), 2)
+            clock.return_value = 106.0
+            self.assertEqual(bridge.snapshot()["vision"], {**report, "status": "stale"})
+            self.assertEqual(bridge.snapshot()["vision"]["status"], "stopped")
 
 
 def wait_until(predicate, timeout=5):
@@ -170,6 +195,17 @@ class Tests(unittest.TestCase):
                 self.assertIn(b'src="/radar.js"', radar_html)
                 self.assertEqual(request("GET", "/radar.js")[0], 200)
                 self.assertEqual(request("GET", "/style.css?v=1"), request("GET", "/style.css"))
+                replay = "/media/ingenuity.mp4"
+                with patch.object(Path, "read_bytes", return_value=b"0123456789"):
+                    connection.request("GET", replay, headers={"Range": "bytes=2-4"})
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 206)
+                    self.assertEqual(response.getheader("Content-Range"), "bytes 2-4/10")
+                    self.assertEqual(response.read(), b"234")
+                    self.assertEqual(request("GET", replay, headers={"Range": "bytes=-2"}), (206, b"89"))
+                    self.assertEqual(request("GET", replay, headers={"Range": "bytes=10-"}), (416, b""))
+                with patch.object(Path, "read_bytes", side_effect=FileNotFoundError):
+                    self.assertEqual(request("GET", replay)[0], 404)
                 status, body = request("GET", "/api/status?v=1")
                 self.assertEqual(status, 200)
                 self.assertFalse(json.loads(body)["mqtt"])
