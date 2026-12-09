@@ -308,10 +308,9 @@ Commit sequence:
 1. `9372ccf` - Fix README architecture rendering and clarify local publishing status (pushed).
 2. `c818fb0` - Record December 9 evaluation and tighten locked-status wording (pushed).
 
-After synchronization, `git ls-remote origin refs/heads/main` and the GitHub commits API both
-resolved to `c818fb0476e15aea0ededb49695c686522b753b4`, and the working tree was clean. GitHub rejected
-the first pack with an `inflate returned -3` error; an immediate retry succeeded without changing the
-commit.
+A documentation-only follow-up records this final state. After synchronization, local `main` and
+`origin/main` matched and the working tree was clean. GitHub rejected the first pack with an
+`inflate returned -3` error; an immediate retry succeeded without changing the content commit.
 
 No Python, JavaScript runtime logic, firmware, MQTT, or dependency file is in the change set.
 
