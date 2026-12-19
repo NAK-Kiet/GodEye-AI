@@ -625,6 +625,8 @@ class BBoxKalmanFilter:
             self.last_at = now
         cx, cy, w, h = box[0] + box[2] / 2.0, box[1] + box[3] / 2.0, float(box[2]), float(box[3])
         meas = np.array([[cx], [cy], [w], [h]], dtype=np.float32)
+        if not np.isfinite(meas).all():
+            return self.state()
         est = self.kf.correct(meas)
         return est.reshape(-1).astype(np.float64)
 
