@@ -1,5 +1,15 @@
 # GODEYE AI validation
 
+## Follow-up verification — December 19, 2026
+
+- Baseline: local `main` and `origin/main` both at `44f05b8` (`Add drone-full-s PyTorch weights (LFS)`). No detection, tracking, lock-on, targeting, streaming, MQTT, firmware, credential, or dependency changes were made in this follow-up.
+- Verification: `python -m unittest discover` passed (**44 tests**). `py_compile` passed for 26 tracked Python files plus `training/size_stratified.py`. Tracked JavaScript passed `node --check`. `git diff --check` passed.
+- Dataset validation (fresh, local, `training/data_split_full`): train `17328` images / `17988` boxes, val `2166` / `2220`, test `2166` / `2256`; `invalid=0`, `empty_labels=0`, `images_without_label=0` for all splits. The tracked `training/dataset_report.json` is stale/misleading (it reports train/val as 0 and all 21,660 images under test) and should not be used as evidence.
+- Size-stratified offline evaluation (new, evaluation-only; `models/drone-yolo11n-finetuned-640.onnx`, threshold 0.25, match IoU 0.50, 613 leakage-filtered excluded stems, 1,553 images / 1,628 GT boxes): `<8px` 68.75% recall (11/16, mean IoU 0.706), `8-16px` 87.80% (72/82, 0.748), `16-32px` 88.10% (185/210, 0.781), `32-64px` 95.22% (259/272, 0.806), `64-128px` 94.46% (273/289, 0.814), `>=128px` 94.60% (718/759, 0.851). Overall matched 1,518/1,628. This complements the aggregate December 9 benchmark; it does not measure live lock accuracy. Its false-positive counting differs from the aggregate report.
+- Annotation flag: `test-000367` contains two near-identical labels (IoU 0.9591, both nearly full-frame). Visual confirmation was not possible in this environment; human review is still required.
+- Dashboard check: a 165-second headless Chrome fixture run showed used JS heap 806,280 -> 848,146 bytes (+41,866), final publisher `LOCAL MODE`, 0 console errors. This is a limited local UI check, not a real-browser or endurance soak.
+- Licensing/provenance: `training/README.md` references `training/data_download/license_ledger.json`, but the ledger is missing/untracked. Source-by-source redistribution rights for imagery and derived weights remain unverified.
+
 ## Reliability follow-up — December 9, 2026
 
 - The dashboard now separates an available local camera from a connecting or reconnecting

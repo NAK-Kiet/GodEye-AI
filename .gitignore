@@ -1,10 +1,11 @@
-﻿# Keep local machine/build junk and secret material out of git.
+# Keep local machine/build junk and secret material out of git.
 /.venv/
 /.firmware-tools/
 __pycache__/
 *.pyc
 .pytest_cache/
 .env*
+/.vscode/
 /firmware/build/
 /firmware/managed_components/
 /firmware/sdkconfig
