@@ -21,7 +21,7 @@ import numpy as np
 import psutil
 
 import camera
-from skywatch_config import ROOT, RUNTIME
+from skywatch_config import DETECT_STRIDE, ROOT, RUNTIME
 from stream_tools import Progress, write_bytes, write_json
 from vision import Detection, DroneDetector, DroneSwarmTracker, DroneTracker, MotionDetector, LABEL, annotate
 from guidance_output import GuidanceOutput
