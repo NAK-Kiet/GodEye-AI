@@ -516,6 +516,39 @@ class AnnotatedPublisher:
         camera.stop_process(self.tunnel)
 
 
+def _telemetry_for_track(track_state, width, height, fps=24.0):
+    state = dict(track_state or {})
+    box = state.get("box")
+    if box and len(box) == 4:
+        cx = float(box[0]) + float(box[2]) / 2.0
+        cy = float(box[1]) + float(box[3]) / 2.0
+        err_x = max(-1.0, min(1.0, (cx - width / 2.0) / max(width / 2.0, 1.0)))
+        err_y = max(-1.0, min(1.0, (cy - height / 2.0) / max(height / 2.0, 1.0)))
+        hfov = 70.0
+        vfov = hfov * (height / max(width, 1))
+        az_deg = err_x * (hfov / 2.0)
+        el_deg = -err_y * (vfov / 2.0)
+        state.setdefault("err_x", round(err_x, 4))
+        state.setdefault("err_y", round(err_y, 4))
+        state.setdefault("az_deg", round(az_deg, 2))
+        state.setdefault("el_deg", round(el_deg, 2))
+        vel = state.get("velocity_px_s")
+        if vel and len(vel) == 2:
+            state.setdefault("vel_x_deg_s", round((float(vel[0]) / max(width, 1)) * hfov, 2))
+            state.setdefault("vel_y_deg_s", round((-float(vel[1]) / max(height, 1)) * vfov, 2))
+        else:
+            state.setdefault("vel_x_deg_s", 0.0)
+            state.setdefault("vel_y_deg_s", 0.0)
+    else:
+        state.setdefault("err_x", None)
+        state.setdefault("err_y", None)
+        state.setdefault("az_deg", None)
+        state.setdefault("el_deg", None)
+        state.setdefault("vel_x_deg_s", None)
+        state.setdefault("vel_y_deg_s", None)
+    return state
+
+
 def run(detector, publish, seconds, fps_target=WORKSHOP_FPS, benchmark_only=False):
     ffmpeg, cloudflared = shutil.which("ffmpeg"), shutil.which("cloudflared")
     username = os.environ.get("SKYWATCH_RTSP_USERNAME", "Kaine")
