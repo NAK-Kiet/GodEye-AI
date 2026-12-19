@@ -21,7 +21,7 @@ import numpy as np
 import psutil
 
 import camera
-from skywatch_config import DETECT_STRIDE, ROOT, RUNTIME
+from skywatch_config import ROOT, RUNTIME
 from stream_tools import Progress, write_bytes, write_json
 from vision import Detection, DroneDetector, DroneSwarmTracker, DroneTracker, MotionDetector, LABEL, annotate
 from guidance_output import GuidanceOutput
@@ -33,6 +33,7 @@ WORKSHOP_FPS = 24
 STARTUP_ATTEMPTS = 3
 CAMERA_FILTER = "eq=gamma=1.10"
 DETECTION_INTERVAL = max(.04, float(os.environ.get("SKYWATCH_DETECTION_INTERVAL", ".08")))
+DETECT_STRIDE = max(1, int(os.environ.get("SKYWATCH_DETECT_STRIDE", "1")))
 DIAGNOSTICS = RUNTIME / "diag"
 DIAGNOSTIC_FRAMES = 60
 DIAGNOSTIC_INTERVAL = .5
