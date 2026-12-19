@@ -242,3 +242,25 @@ li time { margin-right: .85rem; color: var(--muted); font: .74rem var(--mono); }
 .threat-banner.tone-warning { color: #FCD34D; border-color: #78350F; background: #2A1F0A; }
 .threat-banner.tone-cyan { color: #9BE7F5; border-color: #164E63; background: #0E2230; }
 .threat-banner.tone-success { color: #86EFAC; border-color: #14532D; background: #10261A; }
+
+
+/* Real-time lock/coast HUD overlay */
+.preview-frame { position: relative; width: 100%; height: 100%; }
+.preview-frame img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.target-overlay { position: absolute; inset: 0; pointer-events: none; }
+.target-reticle { position: absolute; width: min(84px, 18vw); height: min(84px, 18vw); transform: translate(-50%, -50%); left: 50%; top: 50%; color: #58D4EA; }
+.target-reticle .reticle-ring { position: absolute; inset: 0; border: 2px solid currentColor; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0,0,0,.35), 0 0 18px rgba(88,212,234,.18); }
+.target-reticle .reticle-crosshair::before, .target-reticle .reticle-crosshair::after { content: ""; position: absolute; background: currentColor; opacity: .9; }
+.target-reticle .reticle-crosshair::before { left: 50%; top: -10px; bottom: -10px; width: 2px; transform: translateX(-50%); }
+.target-reticle .reticle-crosshair::after { top: 50%; left: -10px; right: -10px; height: 2px; transform: translateY(-50%); }
+.target-reticle.locked { color: #58D4EA; }
+.target-reticle.locked .reticle-ring { border-style: solid; }
+.target-reticle.coasting { color: #F6C453; }
+.target-reticle.coasting .reticle-ring { border-style: dashed; box-shadow: 0 0 0 1px rgba(0,0,0,.35), 0 0 18px rgba(246,196,83,.18); }
+.target-tag { position: absolute; left: 50%; top: calc(100% + 8px); transform: translateX(-50%); font: 700 .62rem var(--mono); letter-spacing: .08em; padding: .18rem .4rem; border-radius: 4px; border: 1px solid currentColor; background: rgba(9,14,22,.78); white-space: nowrap; }
+.camera-stats dd { overflow-wrap: anywhere; line-height: 1.3; font-size: .8rem; }
+@media (max-width: 640px) {
+  .target-reticle { width: 62px; height: 62px; }
+  .camera-stats dd { font-size: .72rem; }
+  .target-tag { font-size: .56rem; }
+}

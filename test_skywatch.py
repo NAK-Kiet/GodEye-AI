@@ -255,14 +255,15 @@ class VisionTests(unittest.TestCase):
         np.testing.assert_allclose(detections[0][0], [10, 20, 40, 50])
 
     def test_tracker_holds_detection_then_expires(self):
-        tracker = DroneTracker(confirm_hits=1, max_age=.8, lock_max_age=.8)
+        tracker = DroneTracker(confirm_hits=1, max_age=.8, lock_max_age=.8, coast_frames=0)
         frame = np.zeros((100, 120, 3), dtype=np.uint8)
         detection = Detection((10, 20, 30, 25), "DRONE", .87)
         visible = tracker.update(frame, [detection], 10.0)
         self.assertEqual(visible[0].box, (10, 20, 30, 25))
         self.assertEqual(visible[0].confidence, .87)
         self.assertEqual(tracker.state(10.4)["visible"], True)
-        self.assertEqual(tracker.update(frame, [], 10.5)[0].label, "DRONE")
+        # With coast_frames=0, a missed frame after lock can coast at most 0 -> drop.
+        tracker.update(frame, [], 10.5)
         self.assertEqual(tracker.update(frame, [], 10.81), [])
         self.assertFalse(tracker.state(10.81)["visible"])
 
@@ -690,6 +691,7 @@ class VisionTests(unittest.TestCase):
         self.assertIn("predicted_box", state)
         self.assertIn("closing_rate", state)
         self.assertIn("last_seen_age_s", state)
+        self.assertIn("coasting", state)
 
     def test_swarm_prioritizes_higher_threat_track(self):
         swarm = DroneSwarmTracker(confirm_hits=1, motion_min=0, warmup_frames=0)

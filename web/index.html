@@ -34,7 +34,16 @@
         <a href="https://iot-webrtc.kh-drdc.com/factory.io/Kaine/esp32_object_detechtion" target="_blank" rel="noopener">Open player</a>
       </div>
       <div class="camera-view">
-        <img id="preview" alt="Live feed from the integrated webcam" hidden>
+        <div id="preview-frame" class="preview-frame">
+          <img id="preview" alt="Live feed from the integrated webcam" hidden>
+          <div id="target-overlay" class="target-overlay" hidden aria-hidden="true">
+            <div id="target-reticle" class="target-reticle locked">
+              <span class="reticle-ring"></span>
+              <span class="reticle-crosshair"></span>
+              <span id="target-tag" class="target-tag">LOCKED</span>
+            </div>
+          </div>
+        </div>
         <span id="preview-state">Awaiting the integrated webcam</span>
       </div>
       <dl class="camera-stats">
@@ -43,6 +52,10 @@
         <div><dt>RESOLUTION</dt><dd id="resolution">—</dd></div>
         <div><dt>PUBLISHING</dt><dd id="stream">—</dd></div>
         <div id="recognition-results" hidden><dt>AI VISION</dt><dd id="objects">—</dd></div>
+        <div><dt>CROSSHAIR ERR</dt><dd id="crosshair-error">—</dd></div>
+        <div><dt>ANGULAR ERR</dt><dd id="angular-error">—</dd></div>
+        <div><dt>TARGET RATE</dt><dd id="angular-rate">—</dd></div>
+        <div><dt>LATENCY</dt><dd id="latency-ms">—</dd></div>
       </dl>
       <p class="note camera-note">This row reports the local publisher. Factory-AIoT player status is an external service and is not inferred from the local camera.</p>
     </section>

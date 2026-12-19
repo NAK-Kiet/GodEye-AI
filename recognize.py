@@ -24,6 +24,7 @@ import camera
 from skywatch_config import ROOT, RUNTIME
 from stream_tools import Progress, write_bytes, write_json
 from vision import Detection, DroneDetector, DroneSwarmTracker, DroneTracker, MotionDetector, LABEL, annotate
+from guidance_output import GuidanceOutput
 
 WIDTH, HEIGHT = map(int, camera.VIDEO_SIZE.split("x"))
 TELEMETRY = RUNTIME / "vision.json"
@@ -61,6 +62,7 @@ class DetectionRecorder:
         self.recent = deque(maxlen=8)
         self.last_prune = 0.0
         self.clips = []
+        self._io = ThreadPoolExecutor(max_workers=1, thread_name_prefix="detection-io")
 
     def add(self, frame, now):
         if now-self.last_add < 1/CLIP_FPS:
@@ -101,6 +103,12 @@ class DetectionRecorder:
         for old in files[:-CLIP_LIMIT]:
             old.unlink(missing_ok=True)
 
+    def _save_snapshot(self, frame, path):
+        try:
+            cv2.imwrite(str(path), frame)
+        except cv2.error:
+            pass
+
     def observe(self, frame, now, drones):
         active = {drone["id"] for drone in drones if drone.get("locked")}
         saved = False
@@ -119,9 +127,10 @@ class DetectionRecorder:
                       "threat_score": drone.get("threat_score"),
                       "approaching": bool(drone.get("approaching")),
                       "snapshot": f"{stem}.jpg", "clip": f"{stem}.mp4"}
+            # Snapshot write is offloaded to avoid blocking the hot vision thread.
             try:
-                cv2.imwrite(str(self.directory / record["snapshot"]), frame)
-            except cv2.error:
+                self._io.submit(self._save_snapshot, frame.copy(), self.directory / record["snapshot"])
+            except RuntimeError:
                 record["snapshot"] = None
             frames = list(self.buffer)
             if len(frames) >= 2:
@@ -157,6 +166,9 @@ class DetectionRecorder:
 
     def history(self):
         return list(self.recent)
+
+    def close(self):
+        self._io.shutdown(wait=False, cancel_futures=False)
 
 
 
@@ -215,16 +227,24 @@ def benchmark(detector, source, count):
     image = cv2.imread(str(source)) if source.suffix.lower() in {".png", ".jpg", ".jpeg"} else None
     capture = None if image is not None else cv2.VideoCapture(str(source))
     durations = []
+    total_latencies = []
     counts = {}
+    tracker = DroneSwarmTracker()
+    motion = MotionDetector()
     try:
         for _ in range(count):
             if capture is not None:
                 valid, image = capture.read()
                 if not valid:
                     break
+            frame_t0 = time.perf_counter()
+            motion_rois = motion.update(image)
             started = time.perf_counter()
-            objects = detector.detect(image)
-            durations.append((time.perf_counter()-started)*1000)
+            objects = detector.detect(image, motion_rois)
+            inference_ms = (time.perf_counter()-started)*1000
+            durations.append(inference_ms)
+            tracker.update(image, objects + motion_rois, time.perf_counter())
+            total_latencies.append((time.perf_counter()-frame_t0)*1000)
             for item in objects:
                 counts[item.label] = counts.get(item.label, 0)+1
     finally:
@@ -233,10 +253,15 @@ def benchmark(detector, source, count):
     if not durations:
         raise ValueError("No readable frames in benchmark source")
     ordered = sorted(durations)
+    total_ordered = sorted(total_latencies)
     report = {"source": source.name, "frames": len(durations),
               "median_ms": round(statistics.median(durations), 2),
               "p95_ms": round(ordered[int((len(ordered)-1)*0.95)], 2),
               "inference_fps": round(1000/statistics.mean(durations), 2),
+              "total_latency_ms": {
+                  "median": round(statistics.median(total_latencies), 2),
+                  "p95": round(total_ordered[int((len(total_ordered)-1)*0.95)], 2),
+              },
               "detections": counts}
     write_json(RUNTIME / "inference-benchmark.json", report)
     print(report)
@@ -508,11 +533,17 @@ def run(detector, publish, seconds, fps_target=WORKSHOP_FPS, benchmark_only=Fals
     report_path = RUNTIME / f"camera-720p-{fps_target}.json" if benchmark_only else TELEMETRY
     preview_writer = None if benchmark_only else LatestWriter(write_preview)
     recorder = None
+    guidance = None
     if detector is not None and not benchmark_only:
         try:
             recorder = DetectionRecorder()
         except OSError:
             camera.log("WARNING", "Optional detection recorder unavailable")
+        try:
+            guidance = GuidanceOutput.from_env()
+        except Exception:
+            guidance = None
+            camera.log("WARNING", "Optional guidance output unavailable")
     resource_samples = []
     previous_cpu = {}
     previous_cpu_at = None
@@ -549,12 +580,20 @@ def run(detector, publish, seconds, fps_target=WORKSHOP_FPS, benchmark_only=Fals
                         camera.log("WARNING", "Could not initialize optional diagnostics")
                 inference_ms = None
                 detect_at = report_at = preview_at = 0
+                frame_index = 0
+                detect_stride = DETECT_STRIDE
+                capture_ms = track_ms = 0.0
+                total_latency_samples = deque(maxlen=300)
+                latency_report = {"median": None, "p95": None}
                 track_state = {"visible": False, "confidence": None, "tracking": False,
-                               "locked": False, "drones": []}
+                               "locked": False, "coasting": False, "drones": []}
                 while time.monotonic() < deadline:
+                    frame_wait_t0 = time.perf_counter()
                     current, frame, captured_at = webcam.next(sequence)
+                    capture_ms = (time.perf_counter() - captured_at) * 1000 if captured_at else (time.perf_counter() - frame_wait_t0) * 1000
                     skipped += current-sequence-1
                     sequence = current
+                    frame_index += 1
                     now = time.monotonic()
                     if not camera_ready:
                         camera_ready = True
@@ -588,29 +627,51 @@ def run(detector, publish, seconds, fps_target=WORKSHOP_FPS, benchmark_only=Fals
                             detect_at = now
                     motion_detections = (motion_detector.update(frame)
                                          if detector is not None else [])
+                    should_detect = False
                     if pool is not None and pending is None and now >= detect_at:
+                        # Decoupled detection: skip full inference on intermediate frames when
+                        # a lock/coast is stable and no urgent reacquire is needed.
+                        stride_due = (frame_index % detect_stride == 0)
+                        urgent = str(track_state.get("threat_level") or "").upper() in {"HIGH", "CRITICAL"}
+                        if not track_state.get("visible") or not track_state.get("locked") or track_state.get("coasting") or urgent or stride_due:
+                            should_detect = True
+                    if should_detect:
                         rois = []
-                        # Prioritize active tracks for zoomed reacquire/confirmation crops.
+                        # When locked/coasting, restrict ROI zoom to Kalman-predicted window
+                        # (plus motion ROIs) to cut redundant inference.
                         for drone in track_state.get("drones", [])[:2]:
-                            box = drone.get("box")
-                            if box and len(box) == 4:
-                                # Track-gated zoom gives the model a magnified view around
-                                # the predicted/locked area for faster reacquire and tighter lock.
-                                rois.append(Detection(tuple(int(v) for v in box), LABEL,
+                            pbox = drone.get("predicted_box") or drone.get("box")
+                            if pbox and len(pbox) == 4:
+                                rois.append(Detection(tuple(int(v) for v in pbox), LABEL,
                                                       float(drone.get("confidence") or 0.0),
                                                       "track"))
-                        # Motion ROIs help discover new targets; track ROIs keep lock responsive.
-                        rois.extend(motion_detections)
+                        if not track_state.get("locked") and not track_state.get("coasting"):
+                            # During search/unlocked, also allow motion ROIs to seed discovery.
+                            rois.extend(motion_detections)
+                        elif not rois:
+                            rois.extend(motion_detections)
                         pending = pool.submit(infer, detector, frame, rois[:4])
                         # Locked targets: keep steady cadence. Searching/unlocked: scan faster.
                         interval = DETECTION_INTERVAL if track_state.get("locked") else min(DETECTION_INTERVAL, .04)
                         detect_at = now + interval
-                    found = fresh_detections+motion_detections
+                    track_t0 = time.perf_counter()
+                    # Intermediate frames: no new model detections; tracker uses Kalman+flow.
+                    found = fresh_detections+([] if (track_state.get("locked") or track_state.get("coasting")) else motion_detections)
                     visible = tracker.update(frame, found, now) if detector is not None else []
+                    track_ms = (time.perf_counter() - track_t0) * 1000
                     track_state = (tracker.state(now) if detector is not None
                                    else {"visible": False, "confidence": None,
-                                         "tracking": False, "locked": False, "drones": [],
+                                         "tracking": False, "locked": False, "coasting": False, "drones": [],
                                          "threat_level": None, "threat_score": None})
+                    track_state = _telemetry_for_track(track_state, frame.shape[1], frame.shape[0], fps)
+                    total_latency_ms = (time.perf_counter() - captured_at) * 1000 if captured_at else (time.perf_counter() - frame_wait_t0) * 1000
+                    total_latency_samples.append(total_latency_ms)
+                    if total_latency_samples:
+                        ordered_lat = sorted(total_latency_samples)
+                        latency_report = {
+                            "median": round(statistics.median(ordered_lat), 2),
+                            "p95": round(ordered_lat[min(len(ordered_lat)-1, int(len(ordered_lat)*0.95))], 2),
+                        }
                     if diagnostics is not None:
                         try:
                             diagnostics.snapshot(frame, now, visible, found, inference_ms, tracker)
@@ -637,6 +698,11 @@ def run(detector, publish, seconds, fps_target=WORKSHOP_FPS, benchmark_only=Fals
                         except (OSError, cv2.error):
                             recorder = None
                             camera.log("WARNING", "Optional detection recorder stopped")
+                    if guidance is not None:
+                        try:
+                            guidance.publish(track_state, latency_ms=total_latency_ms, now=now)
+                        except Exception:
+                            pass
                     encoder_writer = writer or state.writer
                     if encoder_writer is not None:
                         encoder_writer.submit(annotated, captured_at)
@@ -687,6 +753,15 @@ def run(detector, publish, seconds, fps_target=WORKSHOP_FPS, benchmark_only=Fals
                             "resources": resource_samples,
                             "encoder_pid": state.encoder_pid,
                             "tunnel_pid": state.tunnel_pid,
+                            "latency_ms": {
+                                "capture_ms": round(capture_ms, 2),
+                                "inference_ms": round(inference_ms, 2) if inference_ms is not None else None,
+                                "track_ms": round(track_ms, 2),
+                                "total_latency_ms": round(total_latency_ms, 2),
+                                "median_total_latency_ms": latency_report.get("median"),
+                                "p95_total_latency_ms": latency_report.get("p95"),
+                            },
+                            "detect_stride": detect_stride,
                         })
                         report_at = now+1
             except (OSError, RuntimeError) as error:
@@ -719,6 +794,16 @@ def run(detector, publish, seconds, fps_target=WORKSHOP_FPS, benchmark_only=Fals
             pool.shutdown(cancel_futures=True)
         if publisher:
             publisher.close()
+        if guidance is not None:
+            try:
+                guidance.close()
+            except Exception:
+                pass
+        if recorder is not None:
+            try:
+                recorder.close()
+            except Exception:
+                pass
         if preview_writer is not None:
             preview_writer.stopped.set()
             preview_writer.thread.join()

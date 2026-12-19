@@ -11,3 +11,12 @@ SENSOR_TOPIC = "factory.io/Kaine/esp32_ultrasonic"
 DEVICE_TOPIC = "factory.io/Kaine/skywatch/device/status"
 RELAY_COMMAND = "factory.io/Kaine/skywatch/relay/set"
 RELAY_STATE = "factory.io/Kaine/skywatch/relay/state"
+
+# Vision/tracking runtime knobs (env-overridable; consumed by vision.py / recognize.py).
+# Defaults preserve existing behavior.
+VISION_DEFAULTS = {
+    "SKYWATCH_COAST_FRAMES": "8",
+    "SKYWATCH_DETECT_STRIDE": "1",
+    "SKYWATCH_HFOV_DEG": "70",
+    "SKYWATCH_VFOV_DEG": "43",
+}

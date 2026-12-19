@@ -68,20 +68,56 @@ function render(status) {
   const threat = String(drone?.threat_level || (drones[0]?.threat_level) || "").toUpperCase();
   const threatScore = Number.isFinite(drone?.threat_score) ? drone.threat_score : (Number.isFinite(drones[0]?.threat_score) ? drones[0].threat_score : null);
   const threatTone = {CRITICAL:"error", HIGH:"error", MEDIUM:"warning", LOW:"cyan"}[threat] || "neutral";
+  const isCoasting = Boolean(drone?.coasting);
+  const isLocked = Boolean(drone?.locked) && !isCoasting;
   const banner = byId("threat-banner");
   if (banner) {
     banner.textContent = !previewActive ? "AIRSPACE STATUS UNAVAILABLE"
-      : drones.length ? `AIRSPACE ALERT ${threat || "LOW"} \u00b7 ${drones.length} TRACK${drones.length===1?"":"S"}${threatScore!=null?` \u00b7 SCORE ${threatScore.toFixed(1)}`:""}${drones.some(d=>d.approaching)?" \u00b7 APPROACHING":""}`
+      : drones.length ? `AIRSPACE ALERT ${threat || "LOW"} \u00b7 ${drones.length} TRACK${drones.length===1?"":"S"}${threatScore!=null?` \u00b7 SCORE ${threatScore.toFixed(1)}`:""}${isCoasting?" \u00b7 COASTING":""}${drones.some(d=>d.approaching)?" \u00b7 APPROACHING":""}`
       : "AIRSPACE CLEAR \u00b7 No active drone track";
-    setTone(banner, !previewActive ? "neutral" : (drones.length ? threatTone : "success"));
+    setTone(banner, !previewActive ? "neutral" : (drones.length ? (isCoasting ? "warning" : threatTone) : "success"));
   }
   byId("objects").textContent = !previewActive ? "\u2014"
     : drones.length > 1
-      ? `${drones.length} CANDIDATES \u00b7 ${drones.filter((item) => item.locked).length} LOCKED \u00b7 ${threat || "LOW"}`
+      ? `${drones.length} CANDIDATES \u00b7 ${drones.filter((item) => item.locked).length} LOCKED${drones.some((item)=>item.coasting) ? " \u00b7 COASTING" : ""} \u00b7 ${threat || "LOW"}`
       : drone?.visible && Number.isFinite(drone.confidence)
-        ? `CANDIDATE${drone.id ? ` #${padId(drone.id)}` : ""} ${Math.round(drone.confidence * 100)}% \u00b7 ${drone.locked ? "LOCKED" : "VERIFYING"}${drone.tracking ? " \u00b7 TRACKING" : ""} \u00b7 ${threat || "LOW"}${drone.approaching ? " \u00b7 APPROACHING" : ""}`
+        ? `CANDIDATE${drone.id ? ` #${padId(drone.id)}` : ""} ${Math.round(drone.confidence * 100)}% \u00b7 ${isCoasting ? "COASTING (PREDICTED)" : (isLocked ? "LOCKED" : "VERIFYING")}${drone.tracking ? " \u00b7 TRACKING" : ""} \u00b7 ${threat || "LOW"}${drone.approaching ? " \u00b7 APPROACHING" : ""}`
         : "NONE DETECTED";
 
+  // HUD overlay: locked = solid cyan, coasting = dashed amber predictive.
+  const overlay = byId("target-overlay");
+  const reticle = byId("target-reticle");
+  const tag = byId("target-tag");
+  if (overlay && reticle && tag) {
+    const showReticle = previewActive && drone && (drone.visible || drone.coasting) && drone.crosshair_error;
+    overlay.hidden = !showReticle;
+    reticle.classList.toggle("locked", Boolean(isLocked));
+    reticle.classList.toggle("coasting", Boolean(isCoasting));
+    if (showReticle) {
+      const err = drone.crosshair_error || {x:0,y:0};
+      const x = ((Number(err.x) || 0) + 1) * 50;
+      const y = ((Number(err.y) || 0) + 1) * 50;
+      reticle.style.left = `${Math.min(95, Math.max(5, x))}%`;
+      reticle.style.top = `${Math.min(95, Math.max(5, y))}%`;
+      tag.textContent = isCoasting ? "COASTING" : (isLocked ? "LOCKED" : "VERIFYING");
+    }
+  }
+
+  const fmt = (v, digits=2) => (Number.isFinite(v) ? Number(v).toFixed(digits) : "—");
+  const ce = drone?.crosshair_error;
+  byId("crosshair-error").textContent = (previewActive && ce && Number.isFinite(ce.x) && Number.isFinite(ce.y))
+    ? `x ${fmt(ce.x, 3)} / y ${fmt(ce.y, 3)}` : "—";
+  const ae = drone?.angular_error_deg;
+  byId("angular-error").textContent = (previewActive && ae && Number.isFinite(ae.azimuth) && Number.isFinite(ae.elevation))
+    ? `az ${fmt(ae.azimuth, 2)}° / el ${fmt(ae.elevation, 2)}°` : "—";
+  const av = drone?.angular_velocity_deg_s;
+  byId("angular-rate").textContent = (previewActive && av && Number.isFinite(av.azimuth) && Number.isFinite(av.elevation))
+    ? `az ${fmt(av.azimuth, 1)}°/s / el ${fmt(av.elevation, 1)}°/s` : "—";
+  const lat = vision.latency_ms || {};
+  const total = lat.total_latency_ms;
+  const stride = vision.detect_stride;
+  byId("latency-ms").textContent = (previewActive && Number.isFinite(total))
+    ? `${fmt(total, 1)} ms${Number.isFinite(stride) ? ` (stride ${stride})` : ""}` : "—";
   const history = Array.isArray(vision.detection_history) ? vision.detection_history : [];
   const recognitionEvents = history.filter((item) => item?.event === "lock").slice(-8).reverse();
   byId("detections").replaceChildren(...recognitionEvents.map((item) => {

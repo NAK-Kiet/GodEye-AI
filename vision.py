@@ -81,6 +81,14 @@ MOTION_CONFIDENCE = max(0.0, float(os.environ.get("SKYWATCH_MOTION_CONFIDENCE", 
 MOTION_WARMUP = max(1, int(os.environ.get("SKYWATCH_MOTION_WARMUP", "8")))
 MOTION_ASPECT_MIN = max(.05, float(os.environ.get("SKYWATCH_MOTION_ASPECT_MIN", ".20")))
 MOTION_ASPECT_MAX = max(MOTION_ASPECT_MIN, float(os.environ.get("SKYWATCH_MOTION_ASPECT_MAX", "5.0")))
+
+# Real-time lock-on / coasting (Kalman-predicted) tuning.
+COAST_FRAMES = max(0, int(os.environ.get("SKYWATCH_COAST_FRAMES", "8")))
+DETECT_STRIDE = max(1, int(os.environ.get("SKYWATCH_DETECT_STRIDE", "1")))
+LOCK_STEAL_CONFIDENCE_MARGIN = max(0.0, float(os.environ.get("SKYWATCH_LOCK_STEAL_MARGIN", "0.12")))
+LOCK_MAHALANOBIS = max(1.0, float(os.environ.get("SKYWATCH_LOCK_MAHALANOBIS", "9.0")))
+LOCK_STICKINESS = max(0.0, float(os.environ.get("SKYWATCH_LOCK_STICKINESS", "0.85")))
+
 HUD_HEIGHT = 74
 GREEN = (70, 220, 90)
 # GODEYE AI palette (BGR) shared by the camera HUD.
@@ -567,6 +575,106 @@ class Track:
     source: str = "model"
 
 
+class BBoxKalmanFilter:
+    """Constant-velocity Kalman filter for [cx, cy, w, h, vx, vy, vw, vh]."""
+
+    def __init__(self):
+        self.kf = cv2.KalmanFilter(8, 4)
+        self.kf.transitionMatrix = np.eye(8, dtype=np.float32)
+        for i in range(4):
+            self.kf.transitionMatrix[i, i + 4] = 1.0
+        self.kf.measurementMatrix = np.zeros((4, 8), dtype=np.float32)
+        for i in range(4):
+            self.kf.measurementMatrix[i, i] = 1.0
+        self.kf.processNoiseCov = np.eye(8, dtype=np.float32) * 1e-2
+        self.kf.processNoiseCov[4:, 4:] *= 5.0
+        self.kf.measurementNoiseCov = np.eye(4, dtype=np.float32) * 5e-2
+        self.kf.errorCovPost = np.eye(8, dtype=np.float32)
+        self.initialized = False
+        self.last_at = None
+
+    def init(self, box, now):
+        cx, cy, w, h = box[0] + box[2] / 2.0, box[1] + box[3] / 2.0, float(box[2]), float(box[3])
+        self.kf.statePost = np.array([[cx], [cy], [w], [h], [0.0], [0.0], [0.0], [0.0]], dtype=np.float32)
+        self.kf.errorCovPost = np.eye(8, dtype=np.float32)
+        self.initialized = True
+        self.last_at = now
+
+    def _set_dt(self, dt):
+        dt = float(max(0.0, min(dt, 0.5)))
+        for i in range(4):
+            self.kf.transitionMatrix[i, i + 4] = dt
+
+    def predict(self, now):
+        if not self.initialized:
+            return None
+        dt = 0.033 if self.last_at is None else max(1e-3, min(now - self.last_at, 0.5))
+        self._set_dt(dt)
+        pred = self.kf.predict()
+        self.last_at = now
+        return pred.reshape(-1).astype(np.float64)
+
+    def correct(self, box, now, predicted_already=True):
+        if not self.initialized:
+            self.init(box, now)
+            return self.state()
+        if not predicted_already:
+            dt = 0.033 if self.last_at is None else max(1e-3, min(now - self.last_at, 0.5))
+            self._set_dt(dt)
+            self.kf.predict()
+            self.last_at = now
+        cx, cy, w, h = box[0] + box[2] / 2.0, box[1] + box[3] / 2.0, float(box[2]), float(box[3])
+        meas = np.array([[cx], [cy], [w], [h]], dtype=np.float32)
+        est = self.kf.correct(meas)
+        return est.reshape(-1).astype(np.float64)
+
+    def state(self):
+        if not self.initialized:
+            return None
+        return self.kf.statePost.reshape(-1).astype(np.float64)
+
+    def covariance(self):
+        if not self.initialized:
+            return None
+        return self.kf.errorCovPost.astype(np.float64)
+
+    def box(self):
+        st = self.state()
+        if st is None:
+            return None
+        cx, cy, w, h = st[:4]
+        w = max(1.0, float(w))
+        h = max(1.0, float(h))
+        return (float(cx - w / 2.0), float(cy - h / 2.0), w, h)
+
+    def velocity(self):
+        st = self.state()
+        if st is None:
+            return np.zeros(4, dtype=np.float64)
+        return st[4:8].copy()
+
+    def mahalanobis_distance(self, box):
+        if not self.initialized:
+            return float("inf")
+        cx, cy, w, h = box[0] + box[2] / 2.0, box[1] + box[3] / 2.0, float(box[2]), float(box[3])
+        z = np.array([cx, cy, w, h], dtype=np.float64)
+        st = self.state()
+        cov = self.covariance()
+        if st is None or cov is None:
+            return float("inf")
+        h_mat = np.zeros((4, 8), dtype=np.float64)
+        for i in range(4):
+            h_mat[i, i] = 1.0
+        innov = z - h_mat.dot(st)
+        s = h_mat.dot(cov).dot(h_mat.T) + np.eye(4, dtype=np.float64) * 4.0
+        try:
+            s_inv = np.linalg.inv(s)
+        except np.linalg.LinAlgError:
+            return float("inf")
+        d2 = float(innov.T.dot(s_inv).dot(innov))
+        return math.sqrt(max(0.0, d2))
+
+
 class DroneTracker:
     def __init__(self, max_age=TRACK_MAX_AGE, confirm_hits=CONFIRM_HITS,
                  start_confidence=START_CONFIDENCE, static_confidence=STATIC_CONFIDENCE,
@@ -576,7 +684,8 @@ class DroneTracker:
                  lock_flow_max_age=LOCK_FLOW_MAX_AGE,
                  lock_reacquire_reach=LOCK_REACQUIRE_REACH, lock_size_ratio=LOCK_SIZE_RATIO,
                  lock_size_max_ratio=LOCK_SIZE_MAX_RATIO, min_track_pixels=MIN_TRACK_PIXELS,
-                 motion_confirm_hits=MOTION_CONFIRM_HITS, warmup_frames=TRACK_WARMUP_FRAMES):
+                 motion_confirm_hits=MOTION_CONFIRM_HITS, warmup_frames=TRACK_WARMUP_FRAMES,
+                 coast_frames=COAST_FRAMES):
         self.max_age = max_age
         self.lock_max_age = max(max_age, lock_max_age)
         self.lock_reacquire_after = max(0.0, lock_reacquire_after)
@@ -589,6 +698,7 @@ class DroneTracker:
         self.motion_confirm_hits = max(2, motion_confirm_hits)
         self.confirm_hits = max(1, confirm_hits)
         self.warmup_frames = max(0, warmup_frames)
+        self.coast_frames = max(0, int(coast_frames))
         self.frames_seen = 0
         self.start_confidence = start_confidence
         self.static_confidence = static_confidence
@@ -596,6 +706,8 @@ class DroneTracker:
         self.motion_diff = max(1, motion_diff)
         self.association_reach = max(1.0, association_reach)
         self.locked = False
+        self.coasting = False
+        self.coast_remaining = 0
         self.track = None
         self.position = None
         self.confirmed_size = None
@@ -609,6 +721,8 @@ class DroneTracker:
         self._motion_previous = None
         self._motion_current = None
         self._motion_scale = (1.0, 1.0)
+        self.kalman = BBoxKalmanFilter()
+        self.last_detection_at = 0.0
         self._clear_candidate()
 
     def _clear_candidate(self):
@@ -681,15 +795,38 @@ class DroneTracker:
     def predicted_box(self, now):
         if self.position is None:
             return None
+        if self.kalman.initialized and self.last_at is not None:
+            dt = float(np.clip(now - self.last_at, 0.0, 1.0))
+            st = self.kalman.state()
+            if st is not None:
+                pred = st.copy()
+                pred[:4] = pred[:4] + pred[4:8] * dt
+                pred[2] = max(1.0, pred[2])
+                pred[3] = max(1.0, pred[3])
+                box = (pred[0] - pred[2] / 2.0, pred[1] - pred[3] / 2.0, pred[2], pred[3])
+                return self._clamp_box(box)
         if self.last_at is None:
             return self._to_box(self.position)
         dt = float(np.clip(now-self.last_at, 0.0, .5))
-        return self._to_box(self._clamp_size((self.position + self.velocity*dt).copy()))
+        return self._clamp_box(self._to_box(self._clamp_size((self.position + self.velocity*dt).copy())))
+
+    def _clamp_box(self, box):
+        x, y, w, h = box
+        w = max(float(self.min_track_pixels), float(w))
+        h = max(float(self.min_track_pixels), float(h))
+        # clamp position to reasonable bounds (frame may be larger; keep non-negative origin)
+        if not math.isfinite(x) or not math.isfinite(y) or not math.isfinite(w) or not math.isfinite(h):
+            return self._to_box(self.position) if self.position is not None else (0.0, 0.0, float(self.min_track_pixels), float(self.min_track_pixels))
+        state = self._clamp_size(np.array([x + w / 2.0, y + h / 2.0, w, h], dtype=np.float64))
+        return self._to_box(state)
 
     def _expired(self, now):
         if self.track is None:
             return True
-        if self.locked:
+        if self.locked or self.coasting:
+            # Coasting is bounded by remaining coast frames and lock_flow_max_age.
+            if self.coasting and self.coast_remaining < 0:
+                return True
             return (now-self.track.seen_at > self.lock_max_age
                     or now-self.track.detected_at > self.lock_flow_max_age)
         return now-self.track.detected_at > self.max_age
@@ -746,17 +883,41 @@ class DroneTracker:
     def _associate(self, predicted, detections):
         predicted_box = self._to_box(predicted)
         best, best_score = None, float("-inf")
+        primary_score = None
         for detection in detections:
             overlap = _iou(predicted_box, detection.box)
             offset_x = (detection.box[0]+detection.box[2]/2-predicted[0])/max(predicted[2], 1.0)
             offset_y = (detection.box[1]+detection.box[3]/2-predicted[1])/max(predicted[3], 1.0)
             distance = float(np.hypot(offset_x, offset_y))
-            if overlap < .03 and distance > self.association_reach:
+            maha = self.kalman.mahalanobis_distance(detection.box) if self.kalman.initialized else 0.0
+            gate = self.association_reach
+            maha_gate = LOCK_MAHALANOBIS if (self.locked or self.coasting) else LOCK_MAHALANOBIS * 1.5
+            if overlap < .03 and distance > gate and (not self.kalman.initialized or maha > maha_gate):
                 continue
-            score = (overlap*2.0+(self.association_reach-min(distance, self.association_reach))
-                     + detection.confidence*.5 + (.25 if detection.source != "motion" else 0.0))
+            score = (overlap*2.2
+                     + (self.association_reach-min(distance, self.association_reach))
+                     + detection.confidence*.6
+                     + (.3 if detection.source != "motion" else 0.0)
+                     - 0.05*min(maha, 20.0))
+            if overlap >= .02 or distance <= gate * 0.75 or (self.kalman.initialized and maha <= maha_gate * 0.75):
+                if primary_score is None or score > primary_score:
+                    primary_score = score
             if score > best_score:
                 best, best_score = detection, score
+        # Lock stickiness: when locked/coasting, require a meaningful margin for a
+        # competing detection that is not well-aligned with the predicted box.
+        if (self.locked or self.coasting) and best is not None:
+            best_overlap = _iou(predicted_box, best.box)
+            best_distance = self._center_distance(predicted, best.box)
+            near_primary = best_overlap >= .05 or best_distance <= gate * 0.8
+            if not near_primary:
+                conf_margin = max((self.track.confidence if self.track else 0.0) + LOCK_STEAL_CONFIDENCE_MARGIN, self.lock_confidence)
+                if best.confidence < conf_margin:
+                    near = [d for d in detections if _iou(predicted_box, d.box) >= .02 or self._center_distance(predicted, d.box) <= gate]
+                    if near:
+                        best = max(near, key=lambda d: (_iou(predicted_box, d.box), -self._center_distance(predicted, d.box), d.confidence))
+                    else:
+                        return None
         return best
 
     def _reset(self):
@@ -855,89 +1016,172 @@ class DroneTracker:
             self.track = Track(tuple(float(value) for value in best.box),
                                best.confidence, now, now, best.source)
             self.locked = best.source != "motion"
+            self.coasting = False
+            self.coast_remaining = 0
+            self.kalman = BBoxKalmanFilter()
+            self.kalman.init(best.box, now)
+            self.last_detection_at = now if best.source != "motion" else 0.0
             self.points = self._features(current, best.box)
             self.previous_gray, self.last_at = current, now
             return self._output(frame)
-        predicted = self._clamp_size(self.position+self.velocity*dt)
-        measurement, detected, size_gain = None, False, 0.0
+
+        # Kalman predict every frame (constant-velocity [cx,cy,w,h,vx,vy,vw,vh]).
+        if not self.kalman.initialized:
+            self.kalman.init(self._to_box(self.position), self.last_at or now)
+        predicted_state = self.kalman.predict(now)
+        if predicted_state is None:
+            predicted_state = np.array([self.position[0], self.position[1], self.position[2], self.position[3], 0, 0, 0, 0], dtype=np.float64)
+        predicted = self._clamp_size(predicted_state[:4].copy())
+
+        measurement = None
+        detected = False
         confidence = self.track.confidence
         match = self._associate(predicted, detections) if detections else None
+
+        # When locked/coasting, a model hit below lock confidence is treated as a miss
+        # (transition to coasting) instead of letting confusers steal/drop the lock.
+        weak_lock_hit = False
+        if match is not None and (self.locked or self.coasting) and match.source != "motion":
+            if match.confidence < self.lock_confidence:
+                weak_lock_hit = True
+                match = None
+
         if match is not None:
             measurement = self._to_center(match.box)
             measurement[2:4] = np.maximum(measurement[2:4], MIN_BOX_PIXELS)
             detected = True
-            size_gain = DETECTION_SIZE_GAIN if match.source != "motion" else 0.0
-            confidence = .55*match.confidence+.45*self.track.confidence
+            confidence = .55*match.confidence + .45*self.track.confidence
             if match.source != "motion":
                 self.track.source = "model"
-                if not self.locked and match.confidence >= self.lock_confidence:
-                    self.locked = True
+                was_locked = self.locked
+                self.locked = True
+                self.coasting = False
+                self.coast_remaining = 0
+                self.last_detection_at = now
+                # Only set confirmed_size on initial lock acquisition / reacquire.
+                # Do not let a single noisy/tiny detection collapse the size floor.
+                if not was_locked or self.confirmed_size is None:
                     self.confirmed_size = (float(match.box[2]), float(match.box[3]))
+                else:
+                    # Gently adapt confirmed size within bounds to follow real zoom/approach.
+                    cw, ch = self.confirmed_size
+                    nw, nh = float(match.box[2]), float(match.box[3])
+                    floor_w, floor_h = cw * self.lock_size_ratio, ch * self.lock_size_ratio
+                    ceil_w, ceil_h = cw * self.lock_size_max_ratio, ch * self.lock_size_max_ratio
+                    if floor_w <= nw <= ceil_w and floor_h <= nh <= ceil_h:
+                        self.confirmed_size = (0.9 * cw + 0.1 * nw, 0.9 * ch + 0.1 * nh)
         else:
             reacquire = None
-            if (self.locked and detections
-                    and now-self.track.detected_at >= self.lock_reacquire_after):
+            if (self.locked or self.coasting) and detections and now-self.track.detected_at >= self.lock_reacquire_after:
                 nearby = [item for item in detections
-                          if self._center_distance(predicted, item.box)
-                          <= self.lock_reacquire_reach]
+                          if self._center_distance(predicted, item.box) <= self.lock_reacquire_reach]
                 reacquire = max(nearby, key=lambda item: item.confidence, default=None)
-            if reacquire is not None and reacquire.confidence >= self.start_confidence:
+            if reacquire is not None and reacquire.confidence >= max(self.start_confidence, self.lock_confidence):
                 measurement = self._to_center(reacquire.box)
                 measurement[2:4] = np.maximum(measurement[2:4], MIN_BOX_PIXELS)
                 detected = True
-                size_gain = DETECTION_SIZE_GAIN if reacquire.source != "motion" else 0.0
                 confidence = reacquire.confidence
                 if reacquire.source != "motion":
                     self.track.source = "model"
-                    if not self.locked and reacquire.confidence >= self.lock_confidence:
-                        self.locked = True
+                    was_locked = self.locked
+                    self.locked = True
+                    self.coasting = False
+                    self.coast_remaining = 0
+                    self.last_detection_at = now
+                    if not was_locked or self.confirmed_size is None:
                         self.confirmed_size = (float(reacquire.box[2]), float(reacquire.box[3]))
             else:
                 delta = self._flow(current)
                 if delta is not None:
                     measurement = predicted.copy()
-                    measurement[0:2] = self.position[0:2]+delta
+                    measurement[0:2] = self.position[0:2] + delta
+                    measurement[2:4] = predicted[2:4]
+
         if measurement is not None:
-            residual = measurement-predicted
-            position_gain = DETECTION_POSITION_GAIN if detected else 1.0
-            self.position = predicted+np.array([
-                residual[0]*position_gain, residual[1]*position_gain,
-                residual[2]*size_gain, residual[3]*size_gain])
-            if dt > 0:
-                self.velocity += VELOCITY_GAIN*residual/dt
-                self.velocity[0:2] = np.clip(self.velocity[0:2], -1800, 1800)
-                self.velocity[2:4] = np.clip(self.velocity[2:4], -900, 900)
+            box = self._to_box(measurement)
             if detected:
+                # Model-confirmed measurement: use Kalman correction.
+                est = self.kalman.correct(box, now, predicted_already=True)
+                if est is not None:
+                    self.position = self._clamp_size(est[:4].copy())
+                    self.velocity = est[4:8].copy()
+                else:
+                    self.position = self._clamp_size(measurement)
                 self.track.detected_at = now
                 self.track.confidence = confidence
                 self.points = self._features(current, self._to_box(self.position))
-            elif self.points is None or len(self.points) < 4:
-                self.points = self._features(current, self._to_box(self.position))
+                self.coasting = False
+                self.coast_remaining = 0
+            else:
+                # Optical-flow correction: keep legacy responsive behavior (do not let
+                # Kalman size/position lag collapse the box) while still updating velocity.
+                residual = measurement - predicted
+                self.position = predicted + np.array([residual[0], residual[1], residual[2]*0.25, residual[3]*0.25])
+                self.position = self._clamp_size(self.position)
+                if dt > 0:
+                    self.velocity[0:2] = 0.7 * self.velocity[0:2] + 0.3 * (residual[0:2] / dt)
+                    self.velocity[2:4] = 0.8 * self.velocity[2:4]
+                # Keep Kalman state aligned with the flow-corrected position.
+                st = self.kalman.state()
+                if st is not None:
+                    st = st.copy()
+                    st[:4] = self.position
+                    st[4:8] = self.velocity
+                    self.kalman.kf.statePost = st.reshape(-1, 1).astype(np.float32)
+                if self.points is None or len(self.points) < 4:
+                    self.points = self._features(current, self._to_box(self.position))
             self.track.seen_at = now
         else:
-            self.position = predicted
-            self.velocity[0:2] *= .9
-            self.velocity[2:4] *= .9
-        self._clamp_size(self.position)
-        self.track.box = tuple(self._to_box(self.position))
-        self.last_at = now
-        self.previous_gray = current
-        if not detected and dt > 0:
-            floor = self.lock_confidence if self.locked else 0.0
-            decay = .05 if self.locked else .15
-            self.track.confidence = max(floor, self.track.confidence-decay*dt)
-        if self._expired(now):
-            self._reset()
-            return []
-        return self._output(frame)
+            # No model match and no usable flow.
+            if (self.locked or self.coasting) and self.coast_frames > 0:
+                if not self.coasting:
+                    self.coasting = True
+                    self.coast_remaining = self.coast_frames
+                self.coast_remaining -= 1
+                self.position = predicted
+                self.velocity = predicted_state[4:8].copy() if predicted_state is not None else self.velocity * 0.9
+                # Do not refresh seen_at/detected_at here; prediction-only coast is bounded.
+                if self.coast_remaining < 0:
+                    self._reset()
+                    self.previous_gray, self.last_at = current, now
+                    return []
+            else:
+                self.position = predicted
+                self.velocity[0:2] *= .9
+                self.velocity[2:4] *= .9
+
+        if self.track is not None:
+            self._clamp_size(self.position)
+            self.track.box = tuple(self._to_box(self.position))
+            self.last_at = now
+            self.previous_gray = current
+            if not detected and dt > 0:
+                floor = self.lock_confidence if (self.locked or self.coasting) else 0.0
+                decay = .03 if (self.locked or self.coasting) else .15
+                self.track.confidence = max(floor, self.track.confidence-decay*dt)
+            # Weak lock hit (below lock confidence) enters coasting state.
+            if weak_lock_hit and self.locked and not self.coasting:
+                if self.coast_frames > 0:
+                    self.coasting = True
+                    self.coast_remaining = self.coast_frames
+                # coast_frames==0: do not enter coasting; flow/age rules apply.
+            if self.coasting and self.coast_remaining < 0:
+                self._reset()
+                return []
+            if self._expired(now):
+                self._reset()
+                return []
+            return self._output(frame)
+        self.previous_gray, self.last_at = current, now
+        return []
 
     def state(self, now):
         if self._expired(now):
             return {"visible": False, "confidence": None, "tracking": False, "locked": False,
-                    "source": None}
+                    "coasting": False, "source": None}
         if self.track.source == "motion":
             return {"visible": False, "confidence": round(self.track.confidence, 4),
-                    "tracking": False, "locked": False, "source": "motion",
+                    "tracking": False, "locked": False, "coasting": False, "source": "motion",
                     "box": [round(value) for value in self.track.box]}
         age = max(0.0, now-self.track.detected_at)
         closing = 0.0
@@ -945,13 +1189,20 @@ class DroneTracker:
             # Positive means apparent size growing (potentially approaching).
             closing = float((self.velocity[2]+self.velocity[3]) / max(self.position[2]+self.position[3], 1.0))
         predicted = self.predicted_box(now)
+        box = [round(value) for value in self.track.box]
+        cx = box[0] + box[2] / 2
+        cy = box[1] + box[3] / 2
+        vx = float(self.velocity[0]) if self.velocity is not None else 0.0
+        vy = float(self.velocity[1]) if self.velocity is not None else 0.0
         return {"visible": True, "confidence": round(self.track.confidence, 4),
-                "tracking": self.locked or age > .20,
-                "locked": self.locked, "source": self.track.source,
-                "box": [round(value) for value in self.track.box],
+                "tracking": self.locked or self.coasting or age > .20,
+                "locked": self.locked, "coasting": self.coasting, "source": self.track.source,
+                "box": box,
                 "predicted_box": [round(value) for value in predicted] if predicted else None,
                 "last_seen_age_s": round(age, 2),
-                "closing_rate": round(closing, 4)}
+                "closing_rate": round(closing, 4),
+                "center_px": [round(cx, 2), round(cy, 2)],
+                "velocity_px_s": [round(vx * 30.0, 2), round(vy * 30.0, 2)]}
 
 
 @dataclass
